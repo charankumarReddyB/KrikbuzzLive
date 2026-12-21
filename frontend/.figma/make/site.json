@@ -1,0 +1,10 @@
+{
+  "description": "Follow live cricket scores, commentary, scorecards, analytics, and predictions, while fans connect through match chat and AI-powered insights.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}

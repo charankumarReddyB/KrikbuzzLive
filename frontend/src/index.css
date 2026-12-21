@@ -1,0 +1,56 @@
+@import url('https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700;800&family=Inter:wght@400;500;600;700;800&display=swap');
+@import 'tailwindcss';
+
+@theme {
+  --font-sans: 'Inter', sans-serif;
+  --font-display: 'Barlow Condensed', 'Inter', sans-serif;
+  --color-base: #1c1220;
+  --color-panel: #2a1b2f;
+  --color-raised: #38243e;
+  --color-line: #503658;
+  --color-ink: #fbf5fa;
+  --color-muted: #c4afc6;
+  --color-accent: #5fe0b7;
+  --color-wicket: #ff5c7a;
+}
+
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body { @apply bg-base text-ink font-sans text-sm; }
+  button:not(:disabled) { cursor: pointer; }
+
+  :where(a, button, input, select, textarea, summary, [role='button'], [role='tab']):focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      scroll-behavior: auto !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+@keyframes ball-in { from { transform: scale(.4); opacity: 0 } 70% { transform: scale(1.15) } }
+@keyframes ring { from { box-shadow: 0 0 0 0 currentColor } to { box-shadow: 0 0 0 9px transparent } }
+@keyframes rise { from { opacity: 0; transform: translateY(8px) } }
+.ball-in { animation: ball-in .4s ease-out both }
+.ball-big { animation: ball-in .4s ease-out both, ring 1s ease-out .4s 2 }
+.rise { animation: rise .25s ease-out both }
+.trail { stroke-dasharray: 1; animation: draw .9s ease-out both }
+.fly { offset-rotate: 0deg; animation: fly .9s ease-out both }
+.stumps { animation: shake .3s .85s 2 }
+.bails { animation: bails .6s .85s ease-out forwards }
+@keyframes draw { from { stroke-dashoffset: 1 } }
+@keyframes fly { from { offset-distance: 0% } to { offset-distance: 100% } }
+@keyframes shake { 50% { transform: translateX(5px) } }
+@keyframes bails { to { transform: translateY(-35px); opacity: 0 } }

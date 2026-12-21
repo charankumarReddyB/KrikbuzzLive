@@ -1,0 +1,292 @@
+import LivePanel from './LivePanel'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { deliveries, indiaBat, ausBowl, matches, teams, type Match, type Team } from './demo'
+import { Analysis, Ask, Auth, Admin, FanZone, Leaderboard, Prediction, Scorecard, Commentary, type Profile, type PredictionState, type FanMessage } from './Screens'
+
+const paths: Record<string, ReactNode> = {
+  home: <><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/><path d="M9 21v-7h6v7"/></>,
+  live: <><path d="M5 5a10 10 0 0 0 0 14m14-14a10 10 0 0 1 0 14M8 8a6 6 0 0 0 0 8m8-8a6 6 0 0 1 0 8"/><circle cx="12" cy="12" r="1.5"/></>,
+  calendar: <><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18m-13 5h2m4 0h2"/></>,
+  results: <><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8 8h8m-8 4h8m-8 4h4"/></>,
+  target: <><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></>,
+  trophy: <><path d="M8 21h8m-4-4v4M7 4h10v7a5 5 0 0 1-10 0zM7 6H3v2a4 4 0 0 0 4 4m10-6h4v2a4 4 0 0 1-4 4"/></>,
+  chat: <path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H4l1.7-3.7A8.5 8.5 0 1 1 21 11.5Z"/>,
+  spark: <><path d="M11 3l2.4 6.6L20 12l-6.6 2.4L11 21l-2.4-6.6L2 12l6.6-2.4zM19 2v6m-3-3h6"/></>,
+  user: <><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2"/></>,
+  bell: <><path d="M18 8a6 6 0 0 0-12 0c0 8-3 8-3 10h18c0-2-3-2-3-10m-8 13h4"/></>,
+  search: <><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></>,
+  right: <path d="m9 6 6 6-6 6"/>, left: <path d="m15 6-6 6 6 6"/>, down: <path d="m6 9 6 6 6-6"/>,
+  arrow: <path d="M4 12h15m-6-6 6 6-6 6"/>,
+  chart: <path d="M3 3v18h18M7 15l5-5 4 2 5-7"/>,
+  pin: <><path d="M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></>,
+  panel: <><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></>,
+  clock: <><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></>,
+  shield: <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>,
+  bolt: <path d="M13 2 4 14h7l-1 8 10-12h-7z"/>,
+  close: <path d="m6 6 12 12M18 6 6 18"/>,
+  send: <path d="m3 3 18 9-18 9 4-9zm4 9h14"/>,
+  logout: <path d="M12 4H4v16h8m-2-8h11m-4-4 4 4-4 4"/>,
+}
+export function Icon({ name, size = 19 }: { name: string; size?: number }) {
+  return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" className="shrink-0" aria-hidden="true">{paths[name]}</svg>
+}
+export const panel = 'rounded-xl border border-line bg-panel'
+export const primary = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-accent px-4 font-bold text-[#0d2b22] transition hover:bg-[#8aebcb] disabled:cursor-not-allowed disabled:bg-raised disabled:text-muted'
+export const secondary = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-line bg-panel px-3 font-semibold text-ink transition hover:border-muted hover:bg-raised disabled:cursor-not-allowed disabled:text-muted'
+export const field = 'min-h-11 w-full rounded-lg border border-line bg-base px-3 text-ink placeholder:text-muted'
+
+export function Logo() {
+  return <span className="inline-flex shrink-0 items-center gap-2.5">
+    <span className="grid size-9 shrink-0 place-items-center rounded-[9px] bg-accent text-base"><svg viewBox="0 0 32 32" width="27" height="27" fill="none" aria-hidden="true"><path d="m20 5 3 3-9 9-3-3zM11 14l-5 5 4 4 5-5" stroke="currentColor" strokeWidth="2.3" strokeLinejoin="round"/><path d="M18 24h7m-4-3h5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round"/><circle cx="23.5" cy="15.5" r="2" fill="currentColor"/></svg></span>
+    <span className="whitespace-nowrap font-display text-[19px] sm:text-[26px] leading-none font-bold tracking-wide uppercase">Krikbuzz<span className="ml-1 text-accent">Live</span></span>
+  </span>
+}
+export function LiveBadge({ children = 'LIVE' }: { children?: ReactNode }) {
+  return <span className="inline-flex w-fit items-center gap-1.5 rounded bg-[#391e25] px-2 py-1 text-xs leading-none font-bold tracking-wider text-[#ff8990]"><span className="size-1.5 animate-pulse rounded-full bg-wicket"/>{children}</span>
+}
+export function TeamBadge({ team, large = false }: { team: Team; large?: boolean }) {
+  if (!large) return <span aria-hidden="true" className="inline-grid w-6 shrink-0 place-items-center text-lg leading-none">{teams[team][1]}</span>
+  return <span aria-hidden="true" className="inline-grid size-12 shrink-0 place-items-center overflow-hidden rounded-full border-2 border-white/20 bg-[#231427] shadow-lg sm:size-14">
+    {team === 'IND' ? <svg viewBox="0 0 48 48" className="size-full"><path fill="#ff943e" d="M0 0h48v16H0z"/><path fill="#fff" d="M0 16h48v16H0z"/><path fill="#168c4a" d="M0 32h48v16H0z"/><circle cx="24" cy="24" r="6" fill="none" stroke="#263b81" strokeWidth="1.3"/>{Array.from({ length: 12 }, (_, i) => <path key={i} d="M24 18v6" stroke="#263b81" strokeWidth=".6" transform={`rotate(${i * 30} 24 24)`}/>)}</svg>
+      : team === 'AUS' ? <svg viewBox="0 0 48 48" className="size-full"><path fill="#182968" d="M0 0h48v48H0z"/><path stroke="#fff" strokeWidth="4" d="m0 3 24 17M24 3 0 20"/><path stroke="#fff" strokeWidth="7" d="M12 0v23M0 11h24"/><path stroke="#df394b" strokeWidth="3" d="M12 0v23M0 11h24"/><path fill="#fff" d="m13 28 1.5 4 4 .4-3 2.5.9 4.1-3.4-2.3-3.4 2.3.9-4.1-3-2.5 4-.4zm22 3 1 2.4 2.6.2-2 1.7.6 2.7-2.2-1.5-2.2 1.5.6-2.7-2-1.7 2.6-.2zm0-23 1 2.4 2.6.2-2 1.7.6 2.7-2.2-1.5-2.2 1.5.6-2.7-2-1.7 2.6-.2zm-6 10 1 2.4 2.6.2-2 1.7.6 2.7-2.2-1.5-2.2 1.5.6-2.7-2-1.7 2.6-.2zm13-3 1 2.4 2.6.2-2 1.7.6 2.7-2.2-1.5-2.2 1.5.6-2.7-2-1.7 2.6-.2z"/></svg>
+      : <span className="text-3xl">{teams[team][1]}</span>}
+  </span>
+}
+export function BallIndicator({ ball }: { ball: string }) {
+  const tones: Record<string, string> = { '0': 'bg-[#2d2231] text-ink', '4': 'bg-[#4a2a20] text-[#ffbd8a]', '6': 'bg-[#3a2a6b] text-[#ead9ff]', W: 'bg-[#481f2b] text-[#ff9099]', Wd: 'bg-[#453719] text-[#ffe094]', Nb: 'bg-[#37193f] text-[#bceaff]' }
+  return <span aria-label={({ '0': 'Dot ball', '4': 'Four runs', '6': 'Six runs', W: 'Wicket', Wd: 'Wide', Nb: 'No ball' } as Record<string, string>)[ball] ?? `${ball} runs`} className={`${['4','6','W'].includes(ball) ? 'ball-big' : 'ball-in'} grid size-8 shrink-0 place-items-center rounded-full text-sm font-bold ${tones[ball] ?? 'bg-[#322536] text-ink'}`}>{ball}</span>
+}
+export function LoadingSkeleton() {
+  return <div role="status" className="space-y-3 p-5"><span>Loading…</span>{[70, 90, 55].map(n => <div key={n} style={{ width: `${n}%` }} className="h-3 animate-pulse rounded bg-line"/>)}</div>
+}
+export function Empty({ title, children }: { title: string; children: ReactNode }) {
+  return <div className={`${panel} px-5 py-10 text-center`}><h2 className="text-lg font-bold">{title}</h2><div className="mt-2 text-muted">{children}</div></div>
+}
+const nav = [
+  ['home', 'Home', 'home'], ['match', 'Live Matches', 'live'], ['upcoming', 'Upcoming Matches', 'calendar'], ['results', 'Results', 'results'],
+  ['predict', 'Predictions', 'target'], ['leaderboard', 'Leaderboard', 'trophy'], ['fans', 'Fan Zone', 'chat'], ['ask', 'Ask AI', 'spark'], ['profile', 'My Profile', 'user'],
+] as const
+const tabs = ['Overview', 'Summary', 'Scorecard', 'Commentary', 'Analysis', 'Predictions', 'Fan Zone'] as const
+type Tab = typeof tabs[number]
+const tabSlug = (tab: Tab) => tab.toLowerCase().replace(' ', '-')
+const go = (path: string) => `#/${path}`
+const matchLink = (id = 'demo', tab: Tab = 'Overview') => go(`match/${id}/${tabSlug(tab)}`)
+function Avatar({ name }: { name?: string }) {
+  return <span className="grid size-8 shrink-0 place-items-center rounded-full border border-[#6d4877] bg-[#3f2947] text-xs font-bold text-accent">{name ? name.trim().split(/\s+/).slice(0, 2).map(n => n[0]).join('').toUpperCase() : <Icon name="user" size={16}/>}</span>
+}
+function NavigationSidebar({ page, collapsed, setCollapsed, profile }: { page: string; collapsed: boolean; setCollapsed: (value: boolean) => void; profile: Profile | null }) {
+  return <aside className={`sticky top-0 hidden h-dvh shrink-0 flex-col border-r border-line bg-[#231627] transition-[width] lg:flex ${collapsed ? 'w-[76px]' : 'w-[224px]'}`}>
+    <div className={`flex h-[72px] items-center border-b border-line ${collapsed ? 'justify-center' : 'px-5'}`}><a href={go('home')} aria-label="Krikbuzz Live home" className={collapsed ? 'block w-9 overflow-hidden' : ''}><Logo/></a></div>
+    <nav aria-label="Main navigation" className="min-h-0 flex-1 overflow-y-auto px-3 pt-5">
+      {nav.map(([id, label, icon], i) => <div key={id}>
+        {(i === 0 || i === 4 || i === 8) && <div className={`${collapsed ? 'h-4' : 'px-2 pb-2 text-xs font-bold tracking-[.15em] text-muted uppercase'} ${i > 0 ? 'mt-5 border-t border-line pt-4' : ''}`}>{!collapsed && (i === 0 ? 'Match centre' : i === 4 ? 'Community' : 'Account')}</div>}
+        <a href={id === 'match' ? matchLink() : go(id)} aria-label={label} aria-current={page === id ? 'page' : undefined} title={collapsed ? label : undefined} className={`my-0.5 flex min-h-11 items-center gap-3 rounded-lg px-2.5 font-medium ${collapsed ? 'justify-center' : ''} ${page === id ? 'bg-[#3f2947] font-semibold text-accent' : 'text-muted hover:bg-raised hover:text-ink'}`}><Icon name={icon}/>{!collapsed && <span>{label}</span>}{!collapsed && id === 'match' && <span className="ml-auto size-1.5 rounded-full bg-wicket"/>}</a>
+      </div>)}
+    </nav>
+    <div className="border-t border-line p-3">
+      <button className={`flex min-h-11 w-full items-center gap-3 rounded-lg px-2 text-muted hover:bg-raised ${collapsed ? 'justify-center' : ''}`} onClick={() => setCollapsed(!collapsed)} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}><Icon name="panel"/>{!collapsed && 'Collapse sidebar'}</button>
+      <a href={go('profile')} aria-label="My profile" className={`mt-1 flex min-h-11 items-center gap-2 rounded-lg px-2 hover:bg-raised ${collapsed ? 'justify-center' : ''}`}><Avatar name={profile?.name}/>{!collapsed && <span className="min-w-0"><span className="block truncate font-semibold">{profile?.name ?? 'Guest viewer'}</span><span className="block text-muted">{profile ? (profile.role === 'admin' ? 'Admin' : 'Fan') : 'Not signed in'}</span></span>}</a>
+    </div>
+  </aside>
+}
+function MobileBottomNavigation({ page }: { page: string }) {
+  return <nav aria-label="Mobile navigation" className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-line bg-[#231627] px-1 pt-1 pb-[max(4px,env(safe-area-inset-bottom))] lg:hidden">
+    {[nav[0], nav[1], nav[4], nav[6], nav[8]].map(([id, label, icon], i) => <a key={id} href={id === 'match' ? matchLink() : go(id)} aria-current={page === id ? 'page' : undefined} aria-label={label} className={`flex min-h-14 flex-col items-center justify-center gap-1 rounded-md text-xs font-semibold ${page === id ? 'text-accent' : 'text-muted'}`}><Icon name={icon} size={20}/>{['Home', 'Matches', 'Predict', 'Fan Zone', 'Profile'][i]}</a>)}
+  </nav>
+}
+function NotificationBadge({ unread }: { unread: boolean }) {
+  return <span className="relative"><Icon name="bell"/>{unread && <span className="absolute right-0 top-0 size-2 rounded-full border border-base bg-accent"/>}</span>
+}
+function Header({ profile }: { profile: Profile | null }) {
+  const [query, setQuery] = useState('')
+  const [open, setOpen] = useState<'search' | 'notifications' | null>(null)
+  const [unread, setUnread] = useState(true)
+  const search = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setOpen('search'); requestAnimationFrame(() => search.current?.focus()) }
+      if (e.key === 'Escape') setOpen(null)
+    }
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  }, [])
+  const found = matches.filter(m => `${m.a} ${m.b} ${teams[m.a][0]} ${teams[m.b][0]} ${m.event}`.toLowerCase().includes(query.toLowerCase().trim()))
+  return <header className="relative z-20 flex min-h-[64px] items-center justify-between gap-2 border-b border-line bg-[#231627] px-3 sm:px-5 lg:h-[72px] lg:px-7">
+    <a className="lg:hidden" href={go('home')}><Logo/></a>
+    <div className="hidden lg:block">
+      <label className="flex min-h-11 w-[286px] items-center gap-3 rounded-lg border border-line bg-base px-3 text-muted"><Icon name="search" size={17}/><input aria-label="Search matches" ref={search} placeholder="Search matches, teams..." className="w-full min-w-0 text-ink placeholder:text-muted focus:outline-none" value={query} onFocus={() => setOpen('search')} onChange={e => { setQuery(e.target.value); setOpen('search') }}/><kbd className="shrink-0 rounded border border-line px-1.5 py-0.5 text-xs">⌘ K</kbd></label>
+    </div>
+    <div className="ml-auto flex items-center gap-0.5 sm:gap-2 lg:gap-4">
+      <span className="hidden items-center gap-2 whitespace-nowrap font-semibold text-[#b1e6c7] sm:flex"><span className="size-2 rounded-full bg-[#27c878] shadow-[0_0_10px_#27c87866]"/> Live demo</span>
+      <button type="button" className="grid size-11 place-items-center rounded-lg text-muted hover:bg-raised lg:hidden" aria-label="Search matches" aria-expanded={open === 'search'} onClick={() => setOpen(open === 'search' ? null : 'search')}><Icon name="search"/></button>
+      <button type="button" className="grid size-11 place-items-center rounded-lg text-muted hover:bg-raised" aria-label={unread ? 'Notifications, unread' : 'Notifications'} aria-expanded={open === 'notifications'} onClick={() => { setOpen(open === 'notifications' ? null : 'notifications'); setUnread(false) }}><NotificationBadge unread={unread}/></button>
+      {!profile && <a href={go('login')} className={`${secondary} max-sm:!hidden`}>Sign in</a>}
+      <a href={go('profile')} aria-label="My profile" className="grid size-11 place-items-center rounded-lg hover:bg-raised"><Avatar name={profile?.name}/></a>
+    </div>
+    {open && <div className={`${panel} absolute top-[calc(100%+6px)] ${open === 'search' ? 'left-3 right-3 lg:left-7 lg:right-auto lg:w-[350px]' : 'right-3 left-auto w-[min(320px,calc(100%-24px))]'} z-30 p-2 shadow-2xl`}>
+      {open === 'search' ? <><input className={`${field} mb-1 lg:hidden`} autoFocus value={query} onChange={e => setQuery(e.target.value)} aria-label="Search match or team" placeholder="Search matches, teams…"/>{found.length ? found.map(m => <a key={m.id} className="flex min-h-11 items-center justify-between gap-2 rounded-lg px-2 hover:bg-raised" href={matchLink(m.id)} onClick={() => { setOpen(null); setQuery('') }}><span>{teams[m.a][0]} vs {teams[m.b][0]}</span><span className="text-muted">{m.type}</span></a>) : <p className="p-3 text-muted">No matches found.</p>}</> : <div className="p-2"><div className="flex items-center justify-between"><h2 className="font-bold">Notifications</h2><button className="grid size-11 place-items-center rounded hover:bg-raised" aria-label="Close notifications" onClick={() => setOpen(null)}><Icon name="close"/></button></div><a href={matchLink()} onClick={() => setOpen(null)} className="flex min-h-11 items-center gap-2 rounded-lg text-muted hover:text-accent">India vs Australia is in the final overs <Icon name="right" size={16}/></a></div>}
+    </div>}
+  </header>
+}
+function MatchCard({ match: m, active = false }: { match: Match; active?: boolean }) {
+  return <a href={matchLink(m.id)} aria-current={active ? 'page' : undefined} className={`block min-w-0 rounded-xl border px-3.5 py-3 transition hover:border-accent ${active ? 'border-[#8a5c96] bg-[#341f39]' : 'border-line bg-panel'}`}>
+    <div className="mb-2 flex items-center justify-between gap-2"><span className="truncate text-xs font-semibold text-muted">{m.event}</span>{m.type === 'Live' ? <LiveBadge/> : <span className="shrink-0 rounded bg-raised px-2 py-1 text-xs font-bold tracking-wide text-muted uppercase">{m.type === 'Result' ? 'Final' : m.type}</span>}</div>
+    {([[m.a, m.sa], [m.b, m.sb]] as const).map(([team, score]) => <div key={team} className="flex min-h-6 items-center gap-2"><TeamBadge team={team}/><span className="font-bold">{team}</span><span className="ml-auto whitespace-nowrap font-semibold tabular-nums">{score}</span></div>)}
+    <p className={`mt-2 truncate border-t border-line pt-2 font-medium ${active ? 'text-accent' : 'text-muted'}`}>{m.status}</p>
+  </a>
+}
+function MatchStrip({ selected }: { selected?: string }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const scroll = (dir: number) => ref.current?.scrollBy({ left: dir * 260 })
+  return <section aria-label="Match strip">
+    <div className="mb-2 flex min-h-11 items-center justify-between gap-2"><div className="flex items-center gap-2"><Icon name="bolt" size={17}/><h2 className="font-bold tracking-wide">Match ticker</h2><span className="rounded bg-raised px-2 py-1 text-xs font-bold tracking-wide text-muted uppercase">Demo</span></div><div className="flex items-center gap-1"><a className="mr-1 inline-flex min-h-11 items-center gap-1 text-accent hover:underline" href={go('home')}>All matches <Icon name="arrow" size={14}/></a><button className="hidden size-11 place-items-center rounded-lg border border-line text-muted hover:bg-raised sm:grid" onClick={() => scroll(-1)} aria-label="Previous match cards"><Icon name="left" size={15}/></button><button className="hidden size-11 place-items-center rounded-lg border border-line text-muted hover:bg-raised sm:grid" onClick={() => scroll(1)} aria-label="Next match cards"><Icon name="right" size={15}/></button></div></div>
+    <div ref={ref} className="flex snap-x gap-3 overflow-x-auto pb-1 [scrollbar-width:thin] [scrollbar-color:var(--color-line)_transparent]">{matches.map(m => <div className="w-[242px] shrink-0 snap-start xl:w-[calc((100%-2.25rem)/4)]" key={m.id}><MatchCard match={m} active={m.id === selected}/></div>)}</div>
+  </section>
+}
+function LiveScoreboard({ m }: { m: Match }) {
+  const demo = m.id === 'demo'
+  const [imageFailed, setImageFailed] = useState(false)
+  return <section aria-label="Live scoreboard" className="relative isolate overflow-hidden rounded-xl border border-[#433246] bg-[#251429]">
+    {!imageFailed && <img src={`${import.meta.env.BASE_URL}cricket-stadium.png`} onError={() => setImageFailed(true)} alt="" className="pointer-events-none absolute inset-0 -z-20 size-full object-cover object-[center_56%] grayscale"/>}
+    <div className="absolute inset-0 -z-10 bg-[linear-gradient(180deg,#2a1b2fcc_0%,#231627bb_48%,#1c1220f7_100%)]"/>
+    <div className="flex items-center justify-between gap-2 border-b border-white/10 px-3 py-3 sm:px-5"><span className="text-sm font-semibold text-[#d6e2e8]">{demo ? 'Super 8 · Match 11' : m.event}</span>{m.type === 'Live' ? <LiveBadge/> : <span className="font-bold text-muted">{m.type}</span>}</div>
+    <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 px-3 pb-3 pt-4 text-center sm:gap-5 sm:px-6">
+      {([[m.a, m.sa], [m.b, m.sb]] as const).map(([t, values], i) => {
+        const [score, over] = values.split(' (')
+        return <div key={t} className={`${i === 1 ? 'col-start-3 row-start-1' : ''} flex min-w-0 flex-col items-center gap-1 sm:flex-row sm:justify-center sm:gap-3 ${i === 1 ? 'sm:flex-row-reverse sm:text-right' : 'sm:text-left'}`}><TeamBadge team={t} large/><div><p className="font-bold">{teams[t][0]}</p><p className={`font-display text-[40px] leading-[.95] font-bold tracking-wide tabular-nums sm:text-[51px] ${i === 0 && demo ? 'text-accent' : 'text-ink'}`}>{score || '—'}</p><p className="mt-1 text-muted">{over ? `${over.replace(')', '')} overs` : '—'}</p></div></div>
+      })}
+      <span className="col-start-2 row-start-1 rounded-full border border-white/15 bg-[#201224] px-2.5 py-1.5 text-xs font-bold text-muted">VS</span>
+    </div>
+    <p className="mx-2 mb-4 text-center font-bold text-accent">{m.status}</p>
+    {demo && <div className="grid grid-cols-2 border-t border-white/10 bg-[#170d19e0] sm:grid-cols-4">{[['Current RR', '9.71'], ['Required RR', '13.80'], ['Target', '201'], ['Partnership', '2 (1)']].map(([label, value]) => <div key={label} className="border-r border-b border-white/10 px-2 py-2.5 text-center last:border-r-0 sm:border-b-0"><p className="text-muted">{label}</p><p className="mt-0.5 font-display text-2xl leading-none font-bold tabular-nums">{value}</p></div>)}</div>}
+  </section>
+}
+function PlayerStats() {
+  const batterRows = [indiaBat[2], indiaBat[5]].map(([name, , r, b, f, s], i) => [name + (i ? ' *' : ''), r, b, f, s, (r / b * 100).toFixed(2)])
+  return <section className={`${panel} min-w-0 overflow-hidden`}><div className="flex min-h-12 items-center gap-2 border-b border-line px-4"><span className="text-accent"><Icon name="live" size={17}/></span><h2 className="font-bold">On the field</h2><span className="ml-auto text-muted">2nd innings</span></div>
+    {[{ columns: ['Batter', 'R', 'B', '4s', '6s', 'SR'], data: batterRows }, { columns: ['Bowler', 'O', 'M', 'R', 'W', 'Econ'], data: [ausBowl[0]] }].map(({ columns, data }) => <div key={columns[0]} className="overflow-x-auto"><table className="w-full whitespace-nowrap text-right tabular-nums"><thead className="bg-raised text-muted"><tr>{columns.map((c, i) => <th scope="col" key={c} className={i === 0 ? 'px-3 py-2 text-left font-medium sm:px-4' : 'px-1.5 py-2 font-medium last:pr-3 sm:px-2 sm:last:pr-4'}>{c}</th>)}</tr></thead><tbody>{data.map(row => <tr key={row[0]} className="border-t border-line">{row.map((v, i) => <td key={i} className={i === 0 ? 'px-3 py-2.5 text-left font-semibold sm:px-4' : `px-1.5 py-2.5 last:pr-3 sm:px-2 sm:last:pr-4 ${i === 1 ? 'font-bold text-accent' : ''}`}>{v}</td>)}</tr>)}</tbody></table></div>)}
+  </section>
+}
+function RecentBalls() {
+  return <section className={`${panel} px-4 py-3`}><div className="flex flex-wrap items-center justify-between gap-1"><h2 className="font-bold">Recent deliveries</h2><a href={matchLink('demo', 'Commentary')} className="inline-flex min-h-11 items-center gap-1 font-semibold text-accent hover:underline">Commentary <Icon name="right" size={14}/></a></div><div className="flex flex-wrap items-center gap-2"><span className="mr-1 text-muted">Last 6 balls</span>{deliveries.slice(0, 6).reverse().map(([over, ball]) => <BallIndicator key={over} ball={ball}/>)}</div></section>
+}
+function InsightRail() {
+  return <aside aria-label="Match insights" className="grid min-w-0 content-start gap-4 sm:grid-cols-2 xl:grid-cols-1">
+    <section className={`${panel} p-4`}><h2 className="flex items-center gap-2 font-bold"><span className="text-accent"><Icon name="chart" size={18}/></span> Win probability <span className="ml-auto rounded bg-raised px-2 py-1 text-xs font-bold tracking-wide text-muted uppercase">Demo</span></h2><div className="mt-5 flex justify-between"><div><p className="text-muted">India</p><p className="font-display text-[34px] leading-none font-bold text-accent">38%</p></div><div className="text-right"><p className="text-muted">Australia</p><p className="font-display text-[34px] leading-none font-bold text-[#88b8ff]">62%</p></div></div><div className="mt-3 flex h-2 gap-1 overflow-hidden rounded-full" aria-hidden="true"><span className="w-[38%] rounded-full bg-accent"/><span className="flex-1 rounded-full bg-[#7baeff]"/></div><p className="mt-3 text-muted">Australia have the edge in the chase.</p></section>
+    <section className="rounded-xl border border-[#6d4877] bg-[#341f39] p-4"><div className="flex items-center gap-2"><span className="grid size-8 place-items-center rounded-lg bg-[#4a2f52] text-accent"><Icon name="spark" size={17}/></span><h2 className="font-bold">AI Match Insight</h2><span className="ml-auto rounded bg-[#4a2f52] px-2 py-1 text-xs font-bold text-accent">DEMO</span></div><p className="mt-3 leading-relaxed text-[#c5d2c3]">India need <strong className="text-ink">23 from 10</strong>. With Kohli set on 63, a boundary in the next two balls could change the pressure in the final over.</p><a href={go('ask')} className="mt-2 inline-flex min-h-11 items-center gap-2 font-bold text-accent hover:underline">Ask the Match <Icon name="arrow" size={16}/></a></section>
+    <section className={`${panel} p-4`}><h2 className="flex items-center gap-2 font-bold"><span className="text-accent"><Icon name="target" size={18}/></span> Predict the next over</h2><p className="mt-2 text-muted">How many runs will India score in over 20?</p><a href={matchLink('demo', 'Predictions')} className={`${primary} mt-3 w-full`}>Make a prediction <Icon name="arrow" size={16}/></a></section>
+  </aside>
+}
+
+function ConnectionBanner() {
+  const [online, setOnline] = useState(navigator.onLine)
+  useEffect(() => {
+    const update = () => setOnline(navigator.onLine)
+    window.addEventListener('online', update); window.addEventListener('offline', update)
+    return () => { window.removeEventListener('online', update); window.removeEventListener('offline', update) }
+  }, [])
+  return <div role="status">{!online && <p className="rise bg-[#453719] px-4 py-2 text-center font-semibold text-[#ffe094]">You are offline. Scores may be out of date.</p>}</div>
+}
+function Summary() {
+  const items = [['India 178/4', '23 needed from 10 balls.'], ['Kohli 63*', 'Unbeaten from 37 balls, with 6 fours and 3 sixes.'], ['Head 51', 'Top scorer for Australia, from 28 balls.']]
+  return <section className={`${panel} rise p-4`}><h2 className="font-bold">Match so far</h2><ul className="mt-3 space-y-3">{items.map(([t, d]) => <li key={t} className="border-l-2 border-accent pl-3"><p className="font-display text-2xl font-bold">{t}</p><p className="text-muted">{d}</p></li>)}</ul></section>
+}
+
+type AuthSession = { profile: Profile; token: string }
+const SESSION_KEY = 'krikbuzz-auth-session'
+
+function readStoredSession(): AuthSession | null {
+  try {
+    const raw = sessionStorage.getItem(SESSION_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<AuthSession>
+    if (
+      typeof parsed?.token === 'string' &&
+      parsed.profile &&
+      typeof parsed.profile.id === 'string' &&
+      typeof parsed.profile.email === 'string' &&
+      typeof parsed.profile.name === 'string' &&
+      (parsed.profile.role === 'fan' || parsed.profile.role === 'admin')
+    ) {
+      return { token: parsed.token, profile: parsed.profile }
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+export default function App() {
+  const [route, setRoute] = useState(() => window.location.hash.slice(2) || 'match/demo/overview')
+  const [collapsed, setCollapsed] = useState(false)
+  const [session, setSession] = useState<AuthSession | null>(readStoredSession)
+  const profile = session?.profile ?? null
+  function updateSession(next: AuthSession | null, remember = false) {
+    try {
+      sessionStorage.removeItem('krikbuzz-demo-session')
+      if (next && remember) sessionStorage.setItem(SESSION_KEY, JSON.stringify(next))
+      else sessionStorage.removeItem(SESSION_KEY)
+    } catch { /* In-memory session still works when storage is unavailable. */ }
+    setSession(next)
+  }
+  const [pred, setPred] = useState<PredictionState>({ choice: null, submitted: null })
+  const [fans, setFans] = useState<FanMessage[]>([])
+  const content = useRef<HTMLElement>(null)
+  useEffect(() => {
+    const change = () => { const next = window.location.hash.slice(2) || 'match/demo/overview'; setRoute(next); window.scrollTo(0, 0); content.current?.focus({ preventScroll: true }) }
+    window.addEventListener('hashchange', change)
+    return () => window.removeEventListener('hashchange', change)
+  }, [])
+  const [page, id, slug] = route.split('/')
+  const activeTab = tabs.find(tab => tabSlug(tab) === slug) ?? 'Overview'
+  const current = matches.find(m => m.id === (id ?? 'demo'))
+  const demo = current?.id === 'demo'
+  return <div className="mx-auto flex min-h-dvh max-w-[1920px]">
+    <a href="#main-content" onClick={e => { e.preventDefault(); content.current?.focus() }} className="fixed left-2 top-2 z-50 -translate-y-20 rounded bg-accent p-3 text-[#0d2b22] focus:translate-y-0">Skip to content</a>
+    <NavigationSidebar page={page} collapsed={collapsed} setCollapsed={setCollapsed} profile={profile}/>
+    <div className="min-w-0 flex-1">
+      <Header key={route} profile={profile}/>
+      <ConnectionBanner/>
+      <main tabIndex={-1} id="main-content" ref={content} className="mx-auto max-w-[1540px] px-3 pb-24 pt-3 focus:outline-none sm:px-5 lg:px-7 lg:pb-10 lg:pt-4">
+        {(page === 'match' || page === 'home') && <MatchStrip selected={page === 'match' ? current?.id : undefined}/>}
+        {page === 'match' && (current ? <>
+          <div className="mb-4 mt-5">
+            <div className="flex flex-wrap items-center gap-2 text-muted"><a href={go('home')} className="hover:text-accent">Matches</a><Icon name="right" size={13}/><span className="text-ink">Match Centre</span></div>
+            <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1"><h1 className="font-display text-2xl sm:leading-none font-bold tracking-wide uppercase sm:text-[48px]">{teams[current.a][0]} <span className="text-muted">vs</span> {teams[current.b][0]}</h1>{current.type === 'Live' && <LiveBadge/>}</div>
+            <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-muted"><span>{current.event}</span>{demo && <><span aria-hidden="true">·</span><span className="inline-flex items-center gap-1"><Icon name="pin" size={14}/> Daren Sammy Cricket Ground, St Lucia</span></>}</p>
+          </div>
+          <div className="grid min-w-0 items-start gap-4 xl:grid-cols-[minmax(0,1fr)_300px] 2xl:grid-cols-[minmax(0,1fr)_324px]">
+            <div className="min-w-0 space-y-4">
+              <LiveScoreboard m={current}/>
+              {demo && <LivePanel/>}
+              <nav aria-label="Match centre sections" className="flex min-w-0 overflow-x-auto rounded-xl border border-line bg-panel [scrollbar-width:thin] [scrollbar-color:var(--color-line)_transparent]">{tabs.map(tab => <a key={tab} href={matchLink(current.id, tab)} aria-current={tab === activeTab ? 'page' : undefined} className={`flex min-h-12 flex-1 shrink-0 items-center justify-center whitespace-nowrap border-b-2 px-3.5 font-semibold transition hover:bg-raised hover:text-ink ${tab === activeTab ? 'border-accent bg-[#261b23] text-accent' : 'border-transparent text-muted'}`}>{tab}</a>)}</nav>
+              {demo ? activeTab === 'Summary' ? <Summary/> : activeTab === 'Overview' ? <><PlayerStats/><RecentBalls/></> : activeTab === 'Scorecard' ? <Scorecard/> : activeTab === 'Commentary' ? <Commentary/> : activeTab === 'Analysis' ? <Analysis/> : activeTab === 'Predictions' ? <Prediction state={pred} setState={setPred}/> : <FanZone fans={fans} setFans={setFans} profile={profile}/> : <Empty title={activeTab === 'Overview' ? 'Fixture summary' : `${activeTab} unavailable`}>Only the match summary is included for this demo fixture. <a href={matchLink()} className="font-semibold text-accent underline">Open the featured match</a>.</Empty>}
+            </div>
+            {demo && <InsightRail/>}
+          </div>
+        </> : <Empty title="Match not found"><a href={go('home')} className="text-accent underline">Browse matches</a>.</Empty>)}
+        {['home', 'upcoming', 'results'].includes(page) && <Home page={page}/>}
+        {page === 'predict' && <><PageTitle title="Predictions" eyebrow="Community" description="Test your cricket instinct with a demo prediction."/><Prediction state={pred} setState={setPred}/></>}
+        {page === 'leaderboard' && <><PageTitle title="Leaderboard" eyebrow="Community" description="See the top demo predictors and how points are awarded."/><Leaderboard state={pred}/></>}
+        {page === 'fans' && <><PageTitle title="Fan Zone" eyebrow="Community" description="Match discussion · India vs Australia"/><FanZone fans={fans} setFans={setFans} profile={profile}/></>}
+        {page === 'ask' && <><PageTitle title="Ask the Match" eyebrow="Krikbuzz intelligence" description="Explore the India vs Australia demo scorecard with a question."/><Ask/></>}
+        {(page === 'login' || page === 'signup' || page === 'reset') && <Auth key={page} mode={page} onLogin={(p, token, remember) => { updateSession({ profile: p, token }, remember); window.location.hash = go('profile') }}/>}
+        {page === 'profile' && <><PageTitle title="My Profile" eyebrow="Account" description={profile ? 'Your signed-in Krikbuzz Live account.' : 'Sign in or create an account.'}/><div className={`${panel} max-w-xl p-5`}><div className="flex items-center gap-3"><Avatar name={profile?.name}/><div><h2 className="text-lg font-bold">{profile?.name ?? 'Guest viewer'}</h2><p className="text-muted">{profile ? `${profile.role === 'admin' ? 'Admin' : 'Fan'} · ${profile.email}` : 'Not signed in'}</p></div></div><p className="my-4 text-muted">{profile ? 'Your role is verified on the server from your profile record.' : 'Create a fan account or sign in to authenticate with the backend.'}</p><div className="flex flex-wrap gap-2">{profile ? <button className={secondary} onClick={() => updateSession(null)}><Icon name="logout"/> Sign out</button> : <><a className={primary} href={go('login')}>Sign in</a><a className={secondary} href={go('signup')}>Sign up</a></>}<a className={secondary} href={go('admin')}>Admin preview</a></div></div></>}
+        {page === 'admin' && <Admin/>}
+        {!['match', 'home', 'upcoming', 'results', 'predict', 'leaderboard', 'fans', 'ask', 'login', 'signup', 'reset', 'profile', 'admin'].includes(page) && <Empty title="Page not found"><a href={go('home')} className="text-accent underline">Return home</a>.</Empty>}
+      </main>
+    </div>
+    <MobileBottomNavigation page={page}/>
+  </div>
+}
+
+export function PageTitle({ title, description, eyebrow }: { title: string; description: string; eyebrow: string }) {
+  return <div className="mb-5 mt-5"><p className="text-xs font-bold tracking-[.18em] text-accent uppercase">{eyebrow}</p><h1 className="mt-1 font-display text-[44px] leading-none font-bold tracking-wide uppercase sm:text-[54px]">{title}</h1><p className="mt-2 text-muted">{description}</p></div>
+}
+function Home({ page }: { page: string }) {
+  const sections = page === 'home' ? ['Live', 'Upcoming', 'Result'] : [page === 'upcoming' ? 'Upcoming' : 'Result']
+  return <><PageTitle title={page === 'home' ? 'Cricket Match Centre' : page === 'upcoming' ? 'Upcoming Matches' : 'Recent Results'} eyebrow="Krikbuzz Live · Demo data" description="Every Ball. Every Moment. Smarter Cricket."/>
+    {sections.map(section => <section key={section} className="mb-6"><div className="mb-2 flex items-center justify-between"><h2 className="text-lg font-bold">{section === 'Live' ? 'Live matches' : section === 'Upcoming' ? 'Upcoming matches' : 'Recent results'}</h2>{section === 'Live' && <a href={matchLink()} className="inline-flex min-h-11 items-center gap-1 text-accent hover:underline">View Match Centre <Icon name="arrow" size={16}/></a>}</div><div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{matches.filter(m => m.type === section).map(m => <MatchCard key={m.id} match={m}/>)}</div></section>)}
+    {page === 'home' && <section><h2 className="mb-3 text-lg font-bold">Featured</h2><div className="grid gap-3 md:grid-cols-3">{[['trophy', 'Top performance', 'Virat Kohli · 63* from 37 balls', matchLink('demo', 'Scorecard')], ['bolt', 'Match highlight', 'Starc removes Pant in the 19th over.', matchLink('demo', 'Commentary')], ['spark', 'AI match insight', 'What does India need in the final 10 balls?', go('ask')]].map(([icon, title, copy, href]) => <a key={title} href={href} className={`${panel} p-4 hover:border-accent`}><span className="text-accent"><Icon name={icon}/></span><h3 className="mt-2 font-bold">{title}</h3><p className="mt-1 text-muted">{copy}</p></a>)}</div></section>}
+  </>
+}
