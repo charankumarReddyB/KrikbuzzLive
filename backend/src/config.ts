@@ -10,6 +10,11 @@ export interface AppConfig {
   supabaseUrl: string
   supabaseAnonKey: string
   supabaseServiceRoleKey: string
+  simulatorEnabled: boolean
+  groqApiKey?: string
+  geminiApiKey?: string
+  groqModel: string
+  commentaryDailyCap: number
 }
 
 function readRequiredEnv(name: string): string {
@@ -20,6 +25,14 @@ function readRequiredEnv(name: string): string {
   return value
 }
 
+export function parseBooleanEnv(name: string, defaultValue: boolean, env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = env[name]?.trim().toLowerCase()
+  if (!raw) return defaultValue
+  if (raw === 'true' || raw === '1' || raw === 'yes') return true
+  if (raw === 'false' || raw === '0' || raw === 'no') return false
+  throw new Error(`Invalid boolean environment variable ${name}: ${env[name]}`)
+}
+
 export function loadConfig(): AppConfig {
   const rawPort = process.env.PORT?.trim() || '4000'
   const port = Number(rawPort)
@@ -27,10 +40,21 @@ export function loadConfig(): AppConfig {
     throw new Error(`Invalid PORT environment variable: ${rawPort}`)
   }
 
+  const rawCap = process.env.COMMENTARY_DAILY_CAP?.trim() || '30'
+  const commentaryDailyCap = Number(rawCap)
+  if (!Number.isInteger(commentaryDailyCap) || commentaryDailyCap < 0) {
+    throw new Error(`Invalid COMMENTARY_DAILY_CAP environment variable: ${rawCap}`)
+  }
+
   return {
     port,
     supabaseUrl: readRequiredEnv('SUPABASE_URL'),
     supabaseAnonKey: readRequiredEnv('SUPABASE_ANON_KEY'),
     supabaseServiceRoleKey: readRequiredEnv('SUPABASE_SERVICE_ROLE_KEY'),
+    simulatorEnabled: parseBooleanEnv('SIMULATOR_ENABLED', true),
+    groqApiKey: process.env.GROQ_API_KEY?.trim() || undefined,
+    geminiApiKey: process.env.GEMINI_API_KEY?.trim() || undefined,
+    groqModel: process.env.GROQ_MODEL?.trim() || 'openai/gpt-oss-20b',
+    commentaryDailyCap,
   }
 }

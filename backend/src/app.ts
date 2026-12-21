@@ -2,20 +2,59 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import express, { type Express, type NextFunction, type Request, type Response } from 'express'
+import { createMatchAsker } from './matches/ask.js'
+import { createInMemoryChatStore } from './matches/chatStore.js'
+import type { CommentaryWorker } from './matches/commentary.js'
+import { createChatModerator } from './matches/moderation.js'
+import { createInMemoryPredictionStore } from './matches/predictionStore.js'
+import { createUserRateLimiter, type UserRateLimiter } from './matches/rateLimit.js'
+import type { MatchSimulator } from './matches/simulator.js'
+import { createInMemoryBallStore } from './matches/store.js'
 import { createAuthRouter } from './routes/auth.js'
 import { createMatchesRouter } from './routes/matches.js'
-import { AppError, type AuthService } from './types.js'
+import {
+  AppError,
+  type AuthService,
+  type BallStore,
+  type ChatMessage,
+  type ChatModerator,
+  type ChatStore,
+  type MatchAsker,
+  type PredictionStore,
+} from './types.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const DEFAULT_FRONTEND_DIST = path.resolve(__dirname, '../../frontend/dist')
 
 export interface CreateAppOptions {
   authService: AuthService
+  ballStore?: BallStore
+  predictionStore?: PredictionStore
+  chatStore?: ChatStore
+  chatModerator?: ChatModerator
+  chatRateLimiter?: UserRateLimiter
+  matchAsker?: MatchAsker
+  askRateLimiter?: UserRateLimiter
+  commentaryWorker?: CommentaryWorker
+  onChatMessage?: (matchId: string, message: ChatMessage) => void
+  simulator?: MatchSimulator
+  simulatorEnabled?: boolean
   frontendDistPath?: string
 }
 
 export function createApp({
   authService,
+  ballStore = createInMemoryBallStore(),
+  predictionStore = createInMemoryPredictionStore(),
+  chatStore = createInMemoryChatStore(),
+  chatModerator = createChatModerator(),
+  chatRateLimiter = createUserRateLimiter(),
+  matchAsker = createMatchAsker({ ballStore }),
+  askRateLimiter = createUserRateLimiter({ maxRequests: 6, windowMs: 10_000 }),
+  commentaryWorker,
+  onChatMessage,
+  simulator,
+  simulatorEnabled = true,
   frontendDistPath = DEFAULT_FRONTEND_DIST,
 }: CreateAppOptions): Express {
   const app = express()
@@ -28,7 +67,23 @@ export function createApp({
   })
 
   app.use('/api/auth', createAuthRouter(authService))
-  app.use('/api/matches', createMatchesRouter(authService))
+  app.use(
+    '/api/matches',
+    createMatchesRouter({
+      authService,
+      ballStore,
+      predictionStore,
+      chatStore,
+      chatModerator,
+      chatRateLimiter,
+      matchAsker,
+      askRateLimiter,
+      commentaryWorker,
+      onChatMessage,
+      simulator,
+      simulatorEnabled,
+    }),
+  )
 
   // Always return JSON for unknown /api routes instead of falling through to index.html.
   app.use('/api', (_req: Request, res: Response): void => {

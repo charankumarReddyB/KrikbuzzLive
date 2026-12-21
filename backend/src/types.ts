@@ -29,6 +29,233 @@ export interface AuthService {
   verifyToken(token: string): Promise<AuthUser | null>
 }
 
+export type TeamCode = 'IND' | 'AUS' | 'ENG' | 'SA' | 'NZ' | 'PAK' | 'SL' | 'WI'
+export type ExtraType = 'wide' | 'noball'
+
+export interface DeliveryInput {
+  matchId: string
+  cycle: number
+  innings: number
+  overNumber: number
+  ballInOver: number
+  over: string
+  ball: string
+  runs: number
+  extras: number
+  extraType: ExtraType | null
+  isLegal: boolean
+  isWicket: boolean
+  batter: string
+  nonStriker: string
+  bowler: string
+  dismissal: string | null
+  commentary: string
+}
+
+export interface StoredBall extends DeliveryInput {
+  seq: number
+  createdAt: string
+}
+
+export interface BatterStat {
+  name: string
+  dismissal: string
+  runs: number
+  balls: number
+  fours: number
+  sixes: number
+  strikeRate: string
+  notOut: boolean
+}
+
+export interface BowlerStat {
+  name: string
+  overs: string
+  maidens: number
+  runs: number
+  wickets: number
+  economy: string
+}
+
+export interface ScoreboardSnapshot {
+  runs: number
+  wickets: number
+  legalBalls: number
+  overs: string
+  totalOvers: number
+  runRate: number
+  requiredRate: number | null
+  target: number
+  runsNeeded: number
+  ballsRemaining: number
+  partnership: { runs: number; balls: number }
+  extras: { total: number; wides: number; noballs: number }
+  striker: string
+  nonStriker: string
+  currentBowler: string
+  statusText: string
+  batters: BatterStat[]
+  bowlers: BowlerStat[]
+  fallOfWickets: string[]
+  overTotals: number[]
+}
+
+export interface BallEvent extends StoredBall {
+  type: 'ball'
+  totalRuns: number
+  scoreboard: ScoreboardSnapshot
+}
+
+export interface MatchSummary {
+  id: string
+  type: 'Live' | 'Upcoming' | 'Result'
+  event: string
+  venue: string
+  a: TeamCode
+  b: TeamCode
+  sa: string
+  sb: string
+  status: string
+  latestSeq: number
+  currentCycle: number
+  scoreboard?: ScoreboardSnapshot
+}
+
+export interface BallStore {
+  getBallsSince(matchId: string, since: number): Promise<StoredBall[]>
+  getBallsForCycles(matchId: string, minCycle: number, afterSeq?: number): Promise<StoredBall[]>
+  getCurrentCycleBalls(matchId: string): Promise<{ cycle: number; lastSeq: number; balls: StoredBall[] }>
+  insertBall(input: DeliveryInput): Promise<StoredBall>
+  updateBallCommentary(seq: number, commentary: string): Promise<void>
+}
+
+export type PredictionBucket = '0-5' | '6-10' | '11+'
+
+export interface PredictionInput {
+  matchId: string
+  cycle: number
+  innings: number
+  over: number
+  userId: string
+  bucket: PredictionBucket
+}
+
+export interface PredictionRecord extends PredictionInput {
+  id: string
+  points: number | null
+  actualRuns: number | null
+  actualBucket: PredictionBucket | null
+  settledAt: string | null
+  createdAt: string
+}
+
+export interface OpenPredictionWindow {
+  cycle: number
+  innings: number
+  over: number
+  wrapsToNextCycle: boolean
+}
+
+export interface LeaderboardEntry {
+  rank: number
+  userId: string
+  name: string
+  avatar: string
+  points: number
+  correct: number
+  settledCount: number
+}
+
+export interface PredictionStore {
+  createPrediction(input: PredictionInput): Promise<PredictionRecord>
+  listUserPredictions(matchId: string, userId: string, limit?: number): Promise<PredictionRecord[]>
+  getUnsettledOvers(matchId: string): Promise<Array<{ cycle: number; innings: number; over: number }>>
+  settleOver(input: {
+    matchId: string
+    cycle: number
+    innings: number
+    over: number
+    actualRuns: number
+    actualBucket: PredictionBucket
+    scoreForBucket: (predicted: PredictionBucket) => number
+  }): Promise<number>
+  getLeaderboard(matchId: string): Promise<LeaderboardEntry[]>
+}
+
+export interface ChatMessage {
+  id: string
+  matchId: string
+  userId: string
+  authorName: string
+  text: string
+  createdAt: string
+}
+
+export interface ChatMessageInput {
+  matchId: string
+  userId: string
+  authorName: string
+  text: string
+}
+
+export interface ChatStore {
+  insertMessage(input: ChatMessageInput): Promise<ChatMessage>
+  listRecentMessages(matchId: string, limit?: number): Promise<ChatMessage[]>
+}
+
+export interface ModerationResult {
+  allowed: boolean
+  reason?: string
+  source: 'ai' | 'fallback'
+}
+
+export interface ChatModerator {
+  moderate(text: string): Promise<ModerationResult>
+}
+
+export interface CommentaryResult {
+  text: string
+  source: 'ai' | 'template'
+  cached?: boolean
+}
+
+export interface CommentaryUsage {
+  dateUtc: string
+  aiCallsToday: number
+  dailyCap: number
+  remainingToday: number
+  cachedDeliveries: number
+}
+
+export interface CachedCommentary {
+  deliveryKey: string
+  matchId: string
+  commentary: string
+  source: 'ai' | 'template'
+  createdAt: string
+}
+
+export interface CommentaryStore {
+  getByKey(deliveryKey: string): Promise<CachedCommentary | null>
+  save(entry: Omit<CachedCommentary, 'createdAt'>): Promise<void>
+  countAiToday(matchId: string, sinceIso: string): Promise<number>
+  countCached(matchId: string): Promise<number>
+}
+
+export interface CommentaryGenerator {
+  generateForBall(ball: StoredBall): Promise<CommentaryResult>
+}
+
+export interface AskResult {
+  answer: string
+  cycle: number
+  source: 'ai' | 'template' | 'refusal'
+}
+
+export interface MatchAsker {
+  ask(matchId: string, question: string): Promise<AskResult>
+}
+
 export class AppError extends Error {
   readonly statusCode: number
 

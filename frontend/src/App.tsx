@@ -1,7 +1,11 @@
 import LivePanel from './LivePanel'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { deliveries, indiaBat, ausBowl, matches, teams, type Match, type Team } from './demo'
-import { Analysis, Ask, Auth, Admin, FanZone, Leaderboard, Prediction, Scorecard, Commentary, type Profile, type PredictionState, type FanMessage } from './Screens'
+import { teams, type Team } from './demo'
+import { type BallEvent, type MatchSummary, type ScoreboardSnapshot } from './services'
+import { useLiveMatch, type WsStatus } from './useLiveMatch'
+import { usePredictions } from './usePredictions'
+import { useFanChat } from './useFanChat'
+import { Analysis, Ask, Auth, Admin, FanZone, Leaderboard, Prediction, Scorecard, Commentary, type Profile } from './Screens'
 
 const paths: Record<string, ReactNode> = {
   home: <><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/><path d="M9 21v-7h6v7"/></>,
@@ -97,7 +101,7 @@ function MobileBottomNavigation({ page }: { page: string }) {
 function NotificationBadge({ unread }: { unread: boolean }) {
   return <span className="relative"><Icon name="bell"/>{unread && <span className="absolute right-0 top-0 size-2 rounded-full border border-base bg-accent"/>}</span>
 }
-function Header({ profile }: { profile: Profile | null }) {
+function Header({ profile, matches, wsStatus }: { profile: Profile | null; matches: MatchSummary[]; wsStatus: WsStatus }) {
   const [query, setQuery] = useState('')
   const [open, setOpen] = useState<'search' | 'notifications' | null>(null)
   const [unread, setUnread] = useState(true)
@@ -111,13 +115,16 @@ function Header({ profile }: { profile: Profile | null }) {
     return () => window.removeEventListener('keydown', key)
   }, [])
   const found = matches.filter(m => `${m.a} ${m.b} ${teams[m.a][0]} ${teams[m.b][0]} ${m.event}`.toLowerCase().includes(query.toLowerCase().trim()))
+  const statusLabel = wsStatus === 'live' ? 'Live feed' : wsStatus === 'reconnecting' ? 'Reconnecting…' : wsStatus === 'connecting' ? 'Connecting…' : 'Feed offline'
+  const statusTone = wsStatus === 'live' ? 'text-[#b1e6c7]' : wsStatus === 'reconnecting' || wsStatus === 'connecting' ? 'text-[#ffe094]' : 'text-[#ff8990]'
+  const dotTone = wsStatus === 'live' ? 'bg-[#27c878] shadow-[0_0_10px_#27c87866]' : wsStatus === 'reconnecting' || wsStatus === 'connecting' ? 'bg-[#f6c85f]' : 'bg-wicket'
   return <header className="relative z-20 flex min-h-[64px] items-center justify-between gap-2 border-b border-line bg-[#231627] px-3 sm:px-5 lg:h-[72px] lg:px-7">
     <a className="lg:hidden" href={go('home')}><Logo/></a>
     <div className="hidden lg:block">
       <label className="flex min-h-11 w-[286px] items-center gap-3 rounded-lg border border-line bg-base px-3 text-muted"><Icon name="search" size={17}/><input aria-label="Search matches" ref={search} placeholder="Search matches, teams..." className="w-full min-w-0 text-ink placeholder:text-muted focus:outline-none" value={query} onFocus={() => setOpen('search')} onChange={e => { setQuery(e.target.value); setOpen('search') }}/><kbd className="shrink-0 rounded border border-line px-1.5 py-0.5 text-xs">⌘ K</kbd></label>
     </div>
     <div className="ml-auto flex items-center gap-0.5 sm:gap-2 lg:gap-4">
-      <span className="hidden items-center gap-2 whitespace-nowrap font-semibold text-[#b1e6c7] sm:flex"><span className="size-2 rounded-full bg-[#27c878] shadow-[0_0_10px_#27c87866]"/> Live demo</span>
+      <span className={`hidden items-center gap-2 whitespace-nowrap font-semibold sm:flex ${statusTone}`}><span className={`size-2 rounded-full ${dotTone}`}/> {statusLabel}</span>
       <button type="button" className="grid size-11 place-items-center rounded-lg text-muted hover:bg-raised lg:hidden" aria-label="Search matches" aria-expanded={open === 'search'} onClick={() => setOpen(open === 'search' ? null : 'search')}><Icon name="search"/></button>
       <button type="button" className="grid size-11 place-items-center rounded-lg text-muted hover:bg-raised" aria-label={unread ? 'Notifications, unread' : 'Notifications'} aria-expanded={open === 'notifications'} onClick={() => { setOpen(open === 'notifications' ? null : 'notifications'); setUnread(false) }}><NotificationBadge unread={unread}/></button>
       {!profile && <a href={go('login')} className={`${secondary} max-sm:!hidden`}>Sign in</a>}
@@ -128,28 +135,29 @@ function Header({ profile }: { profile: Profile | null }) {
     </div>}
   </header>
 }
-function MatchCard({ match: m, active = false }: { match: Match; active?: boolean }) {
+function MatchCard({ match: m, active = false }: { match: MatchSummary; active?: boolean }) {
   return <a href={matchLink(m.id)} aria-current={active ? 'page' : undefined} className={`block min-w-0 rounded-xl border px-3.5 py-3 transition hover:border-accent ${active ? 'border-[#8a5c96] bg-[#341f39]' : 'border-line bg-panel'}`}>
     <div className="mb-2 flex items-center justify-between gap-2"><span className="truncate text-xs font-semibold text-muted">{m.event}</span>{m.type === 'Live' ? <LiveBadge/> : <span className="shrink-0 rounded bg-raised px-2 py-1 text-xs font-bold tracking-wide text-muted uppercase">{m.type === 'Result' ? 'Final' : m.type}</span>}</div>
     {([[m.a, m.sa], [m.b, m.sb]] as const).map(([team, score]) => <div key={team} className="flex min-h-6 items-center gap-2"><TeamBadge team={team}/><span className="font-bold">{team}</span><span className="ml-auto whitespace-nowrap font-semibold tabular-nums">{score}</span></div>)}
     <p className={`mt-2 truncate border-t border-line pt-2 font-medium ${active ? 'text-accent' : 'text-muted'}`}>{m.status}</p>
   </a>
 }
-function MatchStrip({ selected }: { selected?: string }) {
+function MatchStrip({ matches, selected }: { matches: MatchSummary[]; selected?: string }) {
   const ref = useRef<HTMLDivElement>(null)
   const scroll = (dir: number) => ref.current?.scrollBy({ left: dir * 260 })
   return <section aria-label="Match strip">
-    <div className="mb-2 flex min-h-11 items-center justify-between gap-2"><div className="flex items-center gap-2"><Icon name="bolt" size={17}/><h2 className="font-bold tracking-wide">Match ticker</h2><span className="rounded bg-raised px-2 py-1 text-xs font-bold tracking-wide text-muted uppercase">Demo</span></div><div className="flex items-center gap-1"><a className="mr-1 inline-flex min-h-11 items-center gap-1 text-accent hover:underline" href={go('home')}>All matches <Icon name="arrow" size={14}/></a><button className="hidden size-11 place-items-center rounded-lg border border-line text-muted hover:bg-raised sm:grid" onClick={() => scroll(-1)} aria-label="Previous match cards"><Icon name="left" size={15}/></button><button className="hidden size-11 place-items-center rounded-lg border border-line text-muted hover:bg-raised sm:grid" onClick={() => scroll(1)} aria-label="Next match cards"><Icon name="right" size={15}/></button></div></div>
+    <div className="mb-2 flex min-h-11 items-center justify-between gap-2"><div className="flex items-center gap-2"><Icon name="bolt" size={17}/><h2 className="font-bold tracking-wide">Match ticker</h2><span className="rounded bg-raised px-2 py-1 text-xs font-bold tracking-wide text-muted uppercase">Live</span></div><div className="flex items-center gap-1"><a className="mr-1 inline-flex min-h-11 items-center gap-1 text-accent hover:underline" href={go('home')}>All matches <Icon name="arrow" size={14}/></a><button className="hidden size-11 place-items-center rounded-lg border border-line text-muted hover:bg-raised sm:grid" onClick={() => scroll(-1)} aria-label="Previous match cards"><Icon name="left" size={15}/></button><button className="hidden size-11 place-items-center rounded-lg border border-line text-muted hover:bg-raised sm:grid" onClick={() => scroll(1)} aria-label="Next match cards"><Icon name="right" size={15}/></button></div></div>
     <div ref={ref} className="flex snap-x gap-3 overflow-x-auto pb-1 [scrollbar-width:thin] [scrollbar-color:var(--color-line)_transparent]">{matches.map(m => <div className="w-[242px] shrink-0 snap-start xl:w-[calc((100%-2.25rem)/4)]" key={m.id}><MatchCard match={m} active={m.id === selected}/></div>)}</div>
   </section>
 }
-function LiveScoreboard({ m }: { m: Match }) {
+function LiveScoreboard({ m, scoreboard }: { m: MatchSummary; scoreboard: ScoreboardSnapshot | null }) {
   const demo = m.id === 'demo'
+  const sb = scoreboard ?? m.scoreboard
   const [imageFailed, setImageFailed] = useState(false)
   return <section aria-label="Live scoreboard" className="relative isolate overflow-hidden rounded-xl border border-[#433246] bg-[#251429]">
     {!imageFailed && <img src={`${import.meta.env.BASE_URL}cricket-stadium.png`} onError={() => setImageFailed(true)} alt="" className="pointer-events-none absolute inset-0 -z-20 size-full object-cover object-[center_56%] grayscale"/>}
     <div className="absolute inset-0 -z-10 bg-[linear-gradient(180deg,#2a1b2fcc_0%,#231627bb_48%,#1c1220f7_100%)]"/>
-    <div className="flex items-center justify-between gap-2 border-b border-white/10 px-3 py-3 sm:px-5"><span className="text-sm font-semibold text-[#d6e2e8]">{demo ? 'Super 8 · Match 11' : m.event}</span>{m.type === 'Live' ? <LiveBadge/> : <span className="font-bold text-muted">{m.type}</span>}</div>
+    <div className="flex items-center justify-between gap-2 border-b border-white/10 px-3 py-3 sm:px-5"><span className="text-sm font-semibold text-[#d6e2e8]">{demo ? `4-Over T20 Shootout · Cycle ${m.currentCycle}` : m.event}</span>{m.type === 'Live' ? <LiveBadge/> : <span className="font-bold text-muted">{m.type}</span>}</div>
     <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 px-3 pb-3 pt-4 text-center sm:gap-5 sm:px-6">
       {([[m.a, m.sa], [m.b, m.sb]] as const).map(([t, values], i) => {
         const [score, over] = values.split(' (')
@@ -157,38 +165,70 @@ function LiveScoreboard({ m }: { m: Match }) {
       })}
       <span className="col-start-2 row-start-1 rounded-full border border-white/15 bg-[#201224] px-2.5 py-1.5 text-xs font-bold text-muted">VS</span>
     </div>
-    <p className="mx-2 mb-4 text-center font-bold text-accent">{m.status}</p>
-    {demo && <div className="grid grid-cols-2 border-t border-white/10 bg-[#170d19e0] sm:grid-cols-4">{[['Current RR', '9.71'], ['Required RR', '13.80'], ['Target', '201'], ['Partnership', '2 (1)']].map(([label, value]) => <div key={label} className="border-r border-b border-white/10 px-2 py-2.5 text-center last:border-r-0 sm:border-b-0"><p className="text-muted">{label}</p><p className="mt-0.5 font-display text-2xl leading-none font-bold tabular-nums">{value}</p></div>)}</div>}
+    <p className="mx-2 mb-4 text-center font-bold text-accent">{sb?.statusText ?? m.status}</p>
+    {demo && sb && <div className="grid grid-cols-2 border-t border-white/10 bg-[#170d19e0] sm:grid-cols-4">{[
+      ['Current RR', sb.runRate.toFixed(2)],
+      ['Required RR', sb.requiredRate !== null ? sb.requiredRate.toFixed(2) : '—'],
+      ['Target', String(sb.target)],
+      ['Partnership', `${sb.partnership.runs} (${sb.partnership.balls})`],
+    ].map(([label, value]) => <div key={label} className="border-r border-b border-white/10 px-2 py-2.5 text-center last:border-r-0 sm:border-b-0"><p className="text-muted">{label}</p><p className="mt-0.5 font-display text-2xl leading-none font-bold tabular-nums">{value}</p></div>)}</div>}
   </section>
 }
-function PlayerStats() {
-  const batterRows = [indiaBat[2], indiaBat[5]].map(([name, , r, b, f, s], i) => [name + (i ? ' *' : ''), r, b, f, s, (r / b * 100).toFixed(2)])
+function PlayerStats({ scoreboard }: { scoreboard: ScoreboardSnapshot | null }) {
+  if (!scoreboard || scoreboard.batters.length === 0) return <Empty title="Waiting for deliveries">Player figures appear as soon as balls arrive.</Empty>
+  const activeBatters = scoreboard.batters.filter((b) => b.notOut)
+  const batterRows = (activeBatters.length ? activeBatters : scoreboard.batters.slice(-2)).map((b) => [
+    `${b.name}${b.name === scoreboard.striker ? ' *' : ''}`,
+    b.runs,
+    b.balls,
+    b.fours,
+    b.sixes,
+    b.strikeRate,
+  ])
+  const bowler = scoreboard.bowlers.find((b) => b.name === scoreboard.currentBowler) ?? scoreboard.bowlers.at(-1)
+  const bowlerRows = bowler ? [[bowler.name, bowler.overs, bowler.maidens, bowler.runs, bowler.wickets, bowler.economy]] : []
   return <section className={`${panel} min-w-0 overflow-hidden`}><div className="flex min-h-12 items-center gap-2 border-b border-line px-4"><span className="text-accent"><Icon name="live" size={17}/></span><h2 className="font-bold">On the field</h2><span className="ml-auto text-muted">2nd innings</span></div>
-    {[{ columns: ['Batter', 'R', 'B', '4s', '6s', 'SR'], data: batterRows }, { columns: ['Bowler', 'O', 'M', 'R', 'W', 'Econ'], data: [ausBowl[0]] }].map(({ columns, data }) => <div key={columns[0]} className="overflow-x-auto"><table className="w-full whitespace-nowrap text-right tabular-nums"><thead className="bg-raised text-muted"><tr>{columns.map((c, i) => <th scope="col" key={c} className={i === 0 ? 'px-3 py-2 text-left font-medium sm:px-4' : 'px-1.5 py-2 font-medium last:pr-3 sm:px-2 sm:last:pr-4'}>{c}</th>)}</tr></thead><tbody>{data.map(row => <tr key={row[0]} className="border-t border-line">{row.map((v, i) => <td key={i} className={i === 0 ? 'px-3 py-2.5 text-left font-semibold sm:px-4' : `px-1.5 py-2.5 last:pr-3 sm:px-2 sm:last:pr-4 ${i === 1 ? 'font-bold text-accent' : ''}`}>{v}</td>)}</tr>)}</tbody></table></div>)}
+    {[{ columns: ['Batter', 'R', 'B', '4s', '6s', 'SR'], data: batterRows }, { columns: ['Bowler', 'O', 'M', 'R', 'W', 'Econ'], data: bowlerRows }].map(({ columns, data }) => <div key={columns[0]} className="overflow-x-auto"><table className="w-full whitespace-nowrap text-right tabular-nums"><thead className="bg-raised text-muted"><tr>{columns.map((c, i) => <th scope="col" key={c} className={i === 0 ? 'px-3 py-2 text-left font-medium sm:px-4' : 'px-1.5 py-2 font-medium last:pr-3 sm:px-2 sm:last:pr-4'}>{c}</th>)}</tr></thead><tbody>{data.map(row => <tr key={row[0]} className="border-t border-line">{row.map((v, i) => <td key={i} className={i === 0 ? 'px-3 py-2.5 text-left font-semibold sm:px-4' : `px-1.5 py-2.5 last:pr-3 sm:px-2 sm:last:pr-4 ${i === 1 ? 'font-bold text-accent' : ''}`}>{v}</td>)}</tr>)}</tbody></table></div>)}
   </section>
 }
-function RecentBalls() {
-  return <section className={`${panel} px-4 py-3`}><div className="flex flex-wrap items-center justify-between gap-1"><h2 className="font-bold">Recent deliveries</h2><a href={matchLink('demo', 'Commentary')} className="inline-flex min-h-11 items-center gap-1 font-semibold text-accent hover:underline">Commentary <Icon name="right" size={14}/></a></div><div className="flex flex-wrap items-center gap-2"><span className="mr-1 text-muted">Last 6 balls</span>{deliveries.slice(0, 6).reverse().map(([over, ball]) => <BallIndicator key={over} ball={ball}/>)}</div></section>
+function RecentBalls({ cycleBalls }: { cycleBalls: BallEvent[] }) {
+  const recent = cycleBalls.slice(-6)
+  return <section className={`${panel} px-4 py-3`}><div className="flex flex-wrap items-center justify-between gap-1"><h2 className="font-bold">Recent deliveries</h2><a href={matchLink('demo', 'Commentary')} className="inline-flex min-h-11 items-center gap-1 font-semibold text-accent hover:underline">Commentary <Icon name="right" size={14}/></a></div><div className="flex flex-wrap items-center gap-2"><span className="mr-1 text-muted">Last 6 balls</span>{recent.length ? recent.map(b => <BallIndicator key={b.seq} ball={b.ball}/>) : <span className="text-muted">None yet</span>}</div></section>
 }
-function InsightRail() {
+function InsightRail({ scoreboard }: { scoreboard: ScoreboardSnapshot | null }) {
+  const chaseCopy = scoreboard
+    ? scoreboard.runsNeeded === 0
+      ? `India reached ${scoreboard.runs}/${scoreboard.wickets} in ${scoreboard.overs} overs to complete the chase.`
+      : `India need ${scoreboard.runsNeeded} from ${scoreboard.ballsRemaining} balls at a required rate of ${(scoreboard.requiredRate ?? 0).toFixed(2)}.`
+    : 'Connecting to live match scoreboard…'
   return <aside aria-label="Match insights" className="grid min-w-0 content-start gap-4 sm:grid-cols-2 xl:grid-cols-1">
-    <section className={`${panel} p-4`}><h2 className="flex items-center gap-2 font-bold"><span className="text-accent"><Icon name="chart" size={18}/></span> Win probability <span className="ml-auto rounded bg-raised px-2 py-1 text-xs font-bold tracking-wide text-muted uppercase">Demo</span></h2><div className="mt-5 flex justify-between"><div><p className="text-muted">India</p><p className="font-display text-[34px] leading-none font-bold text-accent">38%</p></div><div className="text-right"><p className="text-muted">Australia</p><p className="font-display text-[34px] leading-none font-bold text-[#88b8ff]">62%</p></div></div><div className="mt-3 flex h-2 gap-1 overflow-hidden rounded-full" aria-hidden="true"><span className="w-[38%] rounded-full bg-accent"/><span className="flex-1 rounded-full bg-[#7baeff]"/></div><p className="mt-3 text-muted">Australia have the edge in the chase.</p></section>
-    <section className="rounded-xl border border-[#6d4877] bg-[#341f39] p-4"><div className="flex items-center gap-2"><span className="grid size-8 place-items-center rounded-lg bg-[#4a2f52] text-accent"><Icon name="spark" size={17}/></span><h2 className="font-bold">AI Match Insight</h2><span className="ml-auto rounded bg-[#4a2f52] px-2 py-1 text-xs font-bold text-accent">DEMO</span></div><p className="mt-3 leading-relaxed text-[#c5d2c3]">India need <strong className="text-ink">23 from 10</strong>. With Kohli set on 63, a boundary in the next two balls could change the pressure in the final over.</p><a href={go('ask')} className="mt-2 inline-flex min-h-11 items-center gap-2 font-bold text-accent hover:underline">Ask the Match <Icon name="arrow" size={16}/></a></section>
-    <section className={`${panel} p-4`}><h2 className="flex items-center gap-2 font-bold"><span className="text-accent"><Icon name="target" size={18}/></span> Predict the next over</h2><p className="mt-2 text-muted">How many runs will India score in over 20?</p><a href={matchLink('demo', 'Predictions')} className={`${primary} mt-3 w-full`}>Make a prediction <Icon name="arrow" size={16}/></a></section>
+    <section className={`${panel} p-4`}><h2 className="flex items-center gap-2 font-bold"><span className="text-accent"><Icon name="chart" size={18}/></span> Chase meter</h2><div className="mt-5 flex justify-between"><div><p className="text-muted">Scored</p><p className="font-display text-[34px] leading-none font-bold text-accent">{scoreboard ? `${scoreboard.runs}/${scoreboard.wickets}` : '—'}</p></div><div className="text-right"><p className="text-muted">Needed</p><p className="font-display text-[34px] leading-none font-bold text-[#88b8ff]">{scoreboard ? scoreboard.runsNeeded : '—'}</p></div></div><div className="mt-3 flex h-2 gap-1 overflow-hidden rounded-full bg-raised" aria-hidden="true"><span className="rounded-full bg-accent transition-all" style={{ width: `${scoreboard ? Math.min(100, Math.round((scoreboard.runs / scoreboard.target) * 100)) : 0}%` }}/></div><p className="mt-3 text-muted">{scoreboard?.statusText ?? 'Waiting for live feed'}</p></section>
+    <section className="rounded-xl border border-[#6d4877] bg-[#341f39] p-4"><div className="flex items-center gap-2"><span className="grid size-8 place-items-center rounded-lg bg-[#4a2f52] text-accent"><Icon name="spark" size={17}/></span><h2 className="font-bold">Match snapshot</h2><span className="ml-auto rounded bg-[#4a2f52] px-2 py-1 text-xs font-bold text-accent">LIVE</span></div><p className="mt-3 leading-relaxed text-[#c5d2c3]">{chaseCopy}</p><a href={go('ask')} className="mt-2 inline-flex min-h-11 items-center gap-2 font-bold text-accent hover:underline">Ask the Match <Icon name="arrow" size={16}/></a></section>
+    <section className={`${panel} p-4`}><h2 className="flex items-center gap-2 font-bold"><span className="text-accent"><Icon name="target" size={18}/></span> Predict the next over</h2><p className="mt-2 text-muted">How many runs will India score next over?</p><a href={matchLink('demo', 'Predictions')} className={`${primary} mt-3 w-full`}>Make a prediction <Icon name="arrow" size={16}/></a></section>
   </aside>
 }
 
-function ConnectionBanner() {
+function ConnectionBanner({ wsStatus }: { wsStatus: WsStatus }) {
   const [online, setOnline] = useState(navigator.onLine)
   useEffect(() => {
     const update = () => setOnline(navigator.onLine)
     window.addEventListener('online', update); window.addEventListener('offline', update)
     return () => { window.removeEventListener('online', update); window.removeEventListener('offline', update) }
   }, [])
-  return <div role="status">{!online && <p className="rise bg-[#453719] px-4 py-2 text-center font-semibold text-[#ffe094]">You are offline. Scores may be out of date.</p>}</div>
+  return <div role="status">
+    {!online && <p className="rise bg-[#453719] px-4 py-2 text-center font-semibold text-[#ffe094]">You are offline. Scores may be out of date.</p>}
+    {online && wsStatus === 'reconnecting' && <p className="rise bg-[#453719] px-4 py-2 text-center font-semibold text-[#ffe094]">Connection interrupted — reconnecting and catching up missed deliveries…</p>}
+  </div>
 }
-function Summary() {
-  const items = [['India 178/4', '23 needed from 10 balls.'], ['Kohli 63*', 'Unbeaten from 37 balls, with 6 fours and 3 sixes.'], ['Head 51', 'Top scorer for Australia, from 28 balls.']]
+function Summary({ scoreboard }: { scoreboard: ScoreboardSnapshot | null }) {
+  if (!scoreboard) return <LoadingSkeleton/>
+  const topBatter = [...scoreboard.batters].sort((a, b) => b.runs - a.runs)[0]
+  const topBowler = [...scoreboard.bowlers].sort((a, b) => b.wickets - a.wickets || a.runs - b.runs)[0]
+  const items = [
+    [`India ${scoreboard.runs}/${scoreboard.wickets}`, `${scoreboard.statusText} (${scoreboard.overs} overs).`],
+    topBatter ? [`${topBatter.name} ${topBatter.runs}${topBatter.notOut ? '*' : ''}`, `From ${topBatter.balls} balls (${topBatter.fours} fours, ${topBatter.sixes} sixes).`] : ['Batting', 'Waiting for deliveries.'],
+    topBowler ? [`${topBowler.name} ${topBowler.wickets}/${topBowler.runs}`, `${topBowler.overs} overs at economy ${topBowler.economy}.`] : ['Bowling', 'Waiting for deliveries.'],
+  ]
   return <section className={`${panel} rise p-4`}><h2 className="font-bold">Match so far</h2><ul className="mt-3 space-y-3">{items.map(([t, d]) => <li key={t} className="border-l-2 border-accent pl-3"><p className="font-display text-2xl font-bold">{t}</p><p className="text-muted">{d}</p></li>)}</ul></section>
 }
 
@@ -229,8 +269,6 @@ export default function App() {
     } catch { /* In-memory session still works when storage is unavailable. */ }
     setSession(next)
   }
-  const [pred, setPred] = useState<PredictionState>({ choice: null, submitted: null })
-  const [fans, setFans] = useState<FanMessage[]>([])
   const content = useRef<HTMLElement>(null)
   useEffect(() => {
     const change = () => { const next = window.location.hash.slice(2) || 'match/demo/overview'; setRoute(next); window.scrollTo(0, 0); content.current?.focus({ preventScroll: true }) }
@@ -239,40 +277,44 @@ export default function App() {
   }, [])
   const [page, id, slug] = route.split('/')
   const activeTab = tabs.find(tab => tabSlug(tab) === slug) ?? 'Overview'
-  const current = matches.find(m => m.id === (id ?? 'demo'))
+  const live = useLiveMatch('demo')
+  const predictions = usePredictions('demo', session?.token ?? null, live.balls.at(-1) ?? null, live.leaderboardSignal)
+  const fanChat = useFanChat('demo', session?.token ?? null, live.latestChatMessage)
+  const current = live.matches.find(m => m.id === (id ?? 'demo'))
+  const currentCycle = live.balls.at(-1)?.cycle ?? current?.currentCycle ?? 1
   const demo = current?.id === 'demo'
   return <div className="mx-auto flex min-h-dvh max-w-[1920px]">
     <a href="#main-content" onClick={e => { e.preventDefault(); content.current?.focus() }} className="fixed left-2 top-2 z-50 -translate-y-20 rounded bg-accent p-3 text-[#0d2b22] focus:translate-y-0">Skip to content</a>
     <NavigationSidebar page={page} collapsed={collapsed} setCollapsed={setCollapsed} profile={profile}/>
     <div className="min-w-0 flex-1">
-      <Header key={route} profile={profile}/>
-      <ConnectionBanner/>
+      <Header key={route} profile={profile} matches={live.matches} wsStatus={live.wsStatus}/>
+      <ConnectionBanner wsStatus={live.wsStatus}/>
       <main tabIndex={-1} id="main-content" ref={content} className="mx-auto max-w-[1540px] px-3 pb-24 pt-3 focus:outline-none sm:px-5 lg:px-7 lg:pb-10 lg:pt-4">
-        {(page === 'match' || page === 'home') && <MatchStrip selected={page === 'match' ? current?.id : undefined}/>}
-        {page === 'match' && (current ? <>
+        {(page === 'match' || page === 'home') && live.matches.length > 0 && <MatchStrip matches={live.matches} selected={page === 'match' ? current?.id : undefined}/>}
+        {page === 'match' && (live.loading && !current ? <LoadingSkeleton/> : live.error && !current ? <Empty title="Match feed unavailable">{live.error}</Empty> : current ? <>
           <div className="mb-4 mt-5">
             <div className="flex flex-wrap items-center gap-2 text-muted"><a href={go('home')} className="hover:text-accent">Matches</a><Icon name="right" size={13}/><span className="text-ink">Match Centre</span></div>
             <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1"><h1 className="font-display text-2xl sm:leading-none font-bold tracking-wide uppercase sm:text-[48px]">{teams[current.a][0]} <span className="text-muted">vs</span> {teams[current.b][0]}</h1>{current.type === 'Live' && <LiveBadge/>}</div>
-            <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-muted"><span>{current.event}</span>{demo && <><span aria-hidden="true">·</span><span className="inline-flex items-center gap-1"><Icon name="pin" size={14}/> Daren Sammy Cricket Ground, St Lucia</span></>}</p>
+            <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-muted"><span>{current.event}</span><span aria-hidden="true">·</span><span className="inline-flex items-center gap-1"><Icon name="pin" size={14}/> {current.venue}</span></p>
           </div>
           <div className="grid min-w-0 items-start gap-4 xl:grid-cols-[minmax(0,1fr)_300px] 2xl:grid-cols-[minmax(0,1fr)_324px]">
             <div className="min-w-0 space-y-4">
-              <LiveScoreboard m={current}/>
-              {demo && <LivePanel/>}
+              <LiveScoreboard m={current} scoreboard={demo ? live.scoreboard : null}/>
+              {demo && <LivePanel cycleBalls={live.cycleBalls} scoreboard={live.scoreboard} animatedBall={live.latestAnimatedBall} onAnimationDone={live.clearAnimation}/>}
               <nav aria-label="Match centre sections" className="flex min-w-0 overflow-x-auto rounded-xl border border-line bg-panel [scrollbar-width:thin] [scrollbar-color:var(--color-line)_transparent]">{tabs.map(tab => <a key={tab} href={matchLink(current.id, tab)} aria-current={tab === activeTab ? 'page' : undefined} className={`flex min-h-12 flex-1 shrink-0 items-center justify-center whitespace-nowrap border-b-2 px-3.5 font-semibold transition hover:bg-raised hover:text-ink ${tab === activeTab ? 'border-accent bg-[#261b23] text-accent' : 'border-transparent text-muted'}`}>{tab}</a>)}</nav>
-              {demo ? activeTab === 'Summary' ? <Summary/> : activeTab === 'Overview' ? <><PlayerStats/><RecentBalls/></> : activeTab === 'Scorecard' ? <Scorecard/> : activeTab === 'Commentary' ? <Commentary/> : activeTab === 'Analysis' ? <Analysis/> : activeTab === 'Predictions' ? <Prediction state={pred} setState={setPred}/> : <FanZone fans={fans} setFans={setFans} profile={profile}/> : <Empty title={activeTab === 'Overview' ? 'Fixture summary' : `${activeTab} unavailable`}>Only the match summary is included for this demo fixture. <a href={matchLink()} className="font-semibold text-accent underline">Open the featured match</a>.</Empty>}
+              {demo ? activeTab === 'Summary' ? <Summary scoreboard={live.scoreboard}/> : activeTab === 'Overview' ? <><PlayerStats scoreboard={live.scoreboard}/><RecentBalls cycleBalls={live.cycleBalls}/></> : activeTab === 'Scorecard' ? <Scorecard scoreboard={live.scoreboard} loading={live.loading} error={live.error}/> : activeTab === 'Commentary' ? <Commentary balls={live.balls} cycleBalls={live.cycleBalls} wsStatus={live.wsStatus} loading={live.loading} error={live.error} onReconnect={live.reconnect}/> : activeTab === 'Analysis' ? <Analysis scoreboard={live.scoreboard}/> : activeTab === 'Predictions' ? <Prediction state={predictions} cycleBalls={live.cycleBalls} currentCycle={currentCycle} isAuthenticated={!!session}/> : <FanZone state={fanChat} isAuthenticated={!!session}/> : <Empty title={activeTab === 'Overview' ? 'Fixture summary' : `${activeTab} unavailable`}>Only the match summary is included for this fixture. <a href={matchLink()} className="font-semibold text-accent underline">Open the live match</a>.</Empty>}
             </div>
-            {demo && <InsightRail/>}
+            {demo && <InsightRail scoreboard={live.scoreboard}/>}
           </div>
         </> : <Empty title="Match not found"><a href={go('home')} className="text-accent underline">Browse matches</a>.</Empty>)}
-        {['home', 'upcoming', 'results'].includes(page) && <Home page={page}/>}
-        {page === 'predict' && <><PageTitle title="Predictions" eyebrow="Community" description="Test your cricket instinct with a demo prediction."/><Prediction state={pred} setState={setPred}/></>}
-        {page === 'leaderboard' && <><PageTitle title="Leaderboard" eyebrow="Community" description="See the top demo predictors and how points are awarded."/><Leaderboard state={pred}/></>}
-        {page === 'fans' && <><PageTitle title="Fan Zone" eyebrow="Community" description="Match discussion · India vs Australia"/><FanZone fans={fans} setFans={setFans} profile={profile}/></>}
-        {page === 'ask' && <><PageTitle title="Ask the Match" eyebrow="Krikbuzz intelligence" description="Explore the India vs Australia demo scorecard with a question."/><Ask/></>}
+        {['home', 'upcoming', 'results'].includes(page) && <Home page={page} matches={live.matches} loading={live.loading} error={live.error}/>}
+        {page === 'predict' && <><PageTitle title="Predictions" eyebrow="Community" description="Predict the next over and earn points automatically when it finishes."/><Prediction state={predictions} cycleBalls={live.cycleBalls} currentCycle={currentCycle} isAuthenticated={!!session}/></>}
+        {page === 'leaderboard' && <><PageTitle title="Leaderboard" eyebrow="Community" description="Live rankings updated as each over settles."/><Leaderboard state={predictions}/></>}
+        {page === 'fans' && <><PageTitle title="Fan Zone" eyebrow="Community" description="Live match discussion · India vs Australia"/><FanZone state={fanChat} isAuthenticated={!!session}/></>}
+        {page === 'ask' && <><PageTitle title="Ask the Match" eyebrow="Krikbuzz intelligence" description="Ask about the current live match cycle."/><Ask token={session?.token ?? null}/></>}
         {(page === 'login' || page === 'signup' || page === 'reset') && <Auth key={page} mode={page} onLogin={(p, token, remember) => { updateSession({ profile: p, token }, remember); window.location.hash = go('profile') }}/>}
         {page === 'profile' && <><PageTitle title="My Profile" eyebrow="Account" description={profile ? 'Your signed-in Krikbuzz Live account.' : 'Sign in or create an account.'}/><div className={`${panel} max-w-xl p-5`}><div className="flex items-center gap-3"><Avatar name={profile?.name}/><div><h2 className="text-lg font-bold">{profile?.name ?? 'Guest viewer'}</h2><p className="text-muted">{profile ? `${profile.role === 'admin' ? 'Admin' : 'Fan'} · ${profile.email}` : 'Not signed in'}</p></div></div><p className="my-4 text-muted">{profile ? 'Your role is verified on the server from your profile record.' : 'Create a fan account or sign in to authenticate with the backend.'}</p><div className="flex flex-wrap gap-2">{profile ? <button className={secondary} onClick={() => updateSession(null)}><Icon name="logout"/> Sign out</button> : <><a className={primary} href={go('login')}>Sign in</a><a className={secondary} href={go('signup')}>Sign up</a></>}<a className={secondary} href={go('admin')}>Admin preview</a></div></div></>}
-        {page === 'admin' && <Admin/>}
+        {page === 'admin' && <Admin matches={live.matches} balls={live.balls} commentaryUsage={live.commentaryUsage} token={session?.token ?? null} role={profile?.role ?? null}/>}
         {!['match', 'home', 'upcoming', 'results', 'predict', 'leaderboard', 'fans', 'ask', 'login', 'signup', 'reset', 'profile', 'admin'].includes(page) && <Empty title="Page not found"><a href={go('home')} className="text-accent underline">Return home</a>.</Empty>}
       </main>
     </div>
@@ -283,10 +325,12 @@ export default function App() {
 export function PageTitle({ title, description, eyebrow }: { title: string; description: string; eyebrow: string }) {
   return <div className="mb-5 mt-5"><p className="text-xs font-bold tracking-[.18em] text-accent uppercase">{eyebrow}</p><h1 className="mt-1 font-display text-[44px] leading-none font-bold tracking-wide uppercase sm:text-[54px]">{title}</h1><p className="mt-2 text-muted">{description}</p></div>
 }
-function Home({ page }: { page: string }) {
+function Home({ page, matches, loading, error }: { page: string; matches: MatchSummary[]; loading: boolean; error: string }) {
   const sections = page === 'home' ? ['Live', 'Upcoming', 'Result'] : [page === 'upcoming' ? 'Upcoming' : 'Result']
-  return <><PageTitle title={page === 'home' ? 'Cricket Match Centre' : page === 'upcoming' ? 'Upcoming Matches' : 'Recent Results'} eyebrow="Krikbuzz Live · Demo data" description="Every Ball. Every Moment. Smarter Cricket."/>
+  if (loading && matches.length === 0) return <LoadingSkeleton/>
+  if (error && matches.length === 0) return <Empty title="Matches unavailable">{error}</Empty>
+  return <><PageTitle title={page === 'home' ? 'Cricket Match Centre' : page === 'upcoming' ? 'Upcoming Matches' : 'Recent Results'} eyebrow="Krikbuzz Live" description="Every Ball. Every Moment. Smarter Cricket."/>
     {sections.map(section => <section key={section} className="mb-6"><div className="mb-2 flex items-center justify-between"><h2 className="text-lg font-bold">{section === 'Live' ? 'Live matches' : section === 'Upcoming' ? 'Upcoming matches' : 'Recent results'}</h2>{section === 'Live' && <a href={matchLink()} className="inline-flex min-h-11 items-center gap-1 text-accent hover:underline">View Match Centre <Icon name="arrow" size={16}/></a>}</div><div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{matches.filter(m => m.type === section).map(m => <MatchCard key={m.id} match={m}/>)}</div></section>)}
-    {page === 'home' && <section><h2 className="mb-3 text-lg font-bold">Featured</h2><div className="grid gap-3 md:grid-cols-3">{[['trophy', 'Top performance', 'Virat Kohli · 63* from 37 balls', matchLink('demo', 'Scorecard')], ['bolt', 'Match highlight', 'Starc removes Pant in the 19th over.', matchLink('demo', 'Commentary')], ['spark', 'AI match insight', 'What does India need in the final 10 balls?', go('ask')]].map(([icon, title, copy, href]) => <a key={title} href={href} className={`${panel} p-4 hover:border-accent`}><span className="text-accent"><Icon name={icon}/></span><h3 className="mt-2 font-bold">{title}</h3><p className="mt-1 text-muted">{copy}</p></a>)}</div></section>}
+    {page === 'home' && <section><h2 className="mb-3 text-lg font-bold">Featured</h2><div className="grid gap-3 md:grid-cols-3">{[['trophy', 'Scorecard', 'Ball-by-ball batting and bowling figures', matchLink('demo', 'Scorecard')], ['bolt', 'Live commentary', 'Real-time delivery timeline with reconnect sync', matchLink('demo', 'Commentary')], ['spark', 'Ask the Match', 'Explore match stats and chase insights', go('ask')]].map(([icon, title, copy, href]) => <a key={title} href={href} className={`${panel} p-4 hover:border-accent`}><span className="text-accent"><Icon name={icon}/></span><h3 className="mt-2 font-bold">{title}</h3><p className="mt-1 text-muted">{copy}</p></a>)}</div></section>}
   </>
 }
