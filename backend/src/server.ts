@@ -5,6 +5,7 @@ import { createMatchAsker } from './matches/ask.js'
 import { createSupabaseChatStore } from './matches/chatStore.js'
 import { createCommentaryGenerator, createCommentaryWorker } from './matches/commentary.js'
 import { createSupabaseCommentaryStore } from './matches/commentaryStore.js'
+import { createLiveCricketFeed } from './matches/cricketFeed.js'
 import { createChatModerator } from './matches/moderation.js'
 import { createSupabasePredictionStore } from './matches/predictionStore.js'
 import { createUserRateLimiter } from './matches/rateLimit.js'
@@ -21,10 +22,15 @@ const ballStore = createSupabaseBallStore(config)
 const predictionStore = createSupabasePredictionStore(config)
 const chatStore = createSupabaseChatStore(config)
 const commentaryStore = createSupabaseCommentaryStore(config)
+const cricketFeed = createLiveCricketFeed({
+  apiKey: config.cricketApiKey,
+  cacheTtlMs: config.cricketCacheTtlMs,
+})
 const chatModerator = createChatModerator({
   groqApiKey: config.groqApiKey,
   geminiApiKey: config.geminiApiKey,
   groqModel: config.groqModel,
+  geminiModel: config.geminiModel,
 })
 const chatRateLimiter = createUserRateLimiter({ maxRequests: 5, windowMs: 10_000 })
 const matchAsker = createMatchAsker({
@@ -32,6 +38,7 @@ const matchAsker = createMatchAsker({
   groqApiKey: config.groqApiKey,
   geminiApiKey: config.geminiApiKey,
   groqModel: config.groqModel,
+  geminiModel: config.geminiModel,
 })
 const askRateLimiter = createUserRateLimiter({ maxRequests: 6, windowMs: 10_000 })
 
@@ -41,6 +48,7 @@ const commentaryGenerator = createCommentaryGenerator({
   groqApiKey: config.groqApiKey,
   geminiApiKey: config.geminiApiKey,
   groqModel: config.groqModel,
+  geminiModel: config.geminiModel,
 })
 
 const commentaryWorker = createCommentaryWorker({
@@ -91,6 +99,7 @@ const app = createApp({
   matchAsker,
   askRateLimiter,
   commentaryWorker,
+  cricketFeed,
   onChatMessage(matchId, message) {
     wsHub?.broadcastChat(matchId, message)
   },

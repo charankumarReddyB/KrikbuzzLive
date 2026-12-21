@@ -59,10 +59,10 @@ function parseModerationJson(rawText: string): { allowed: boolean; reason?: stri
 export function createChatModerator({
   groqApiKey,
   geminiApiKey,
-  timeoutMs = 2000,
+  timeoutMs = 5000,
   fetchFn = fetch,
   groqModel = 'openai/gpt-oss-20b',
-  geminiModel = 'gemini-2.5-flash',
+  geminiModel = 'gemini-3.5-flash-lite',
 }: ChatModeratorOptions = {}): ChatModerator {
   async function callGroq(text: string, signal: AbortSignal): Promise<{ allowed: boolean; reason?: string }> {
     const res = await fetchFn('https://api.groq.com/openai/v1/chat/completions', {

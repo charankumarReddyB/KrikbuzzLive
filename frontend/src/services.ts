@@ -78,18 +78,29 @@ export type BallEvent = {
   scoreboard: ScoreboardSnapshot
 }
 
+export type InningsScoreLine = {
+  inning: string
+  runs: number
+  wickets: number
+  overs: string
+}
+
 export type MatchSummary = {
   id: string
   type: 'Live' | 'Upcoming' | 'Result'
   event: string
   venue: string
-  a: TeamCode
-  b: TeamCode
+  a: string
+  b: string
+  teamAName?: string
+  teamBName?: string
   sa: string
   sb: string
   status: string
   latestSeq: number
   currentCycle: number
+  source?: 'demo' | 'live-api' | 'static'
+  inningsScores?: InningsScoreLine[]
   scoreboard?: ScoreboardSnapshot
 }
 

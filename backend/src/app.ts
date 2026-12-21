@@ -5,6 +5,7 @@ import express, { type Express, type NextFunction, type Request, type Response }
 import { createMatchAsker } from './matches/ask.js'
 import { createInMemoryChatStore } from './matches/chatStore.js'
 import type { CommentaryWorker } from './matches/commentary.js'
+import type { LiveCricketFeed } from './matches/cricketFeed.js'
 import { createChatModerator } from './matches/moderation.js'
 import { createInMemoryPredictionStore } from './matches/predictionStore.js'
 import { createUserRateLimiter, type UserRateLimiter } from './matches/rateLimit.js'
@@ -36,6 +37,7 @@ export interface CreateAppOptions {
   matchAsker?: MatchAsker
   askRateLimiter?: UserRateLimiter
   commentaryWorker?: CommentaryWorker
+  cricketFeed?: LiveCricketFeed
   onChatMessage?: (matchId: string, message: ChatMessage) => void
   simulator?: MatchSimulator
   simulatorEnabled?: boolean
@@ -52,6 +54,7 @@ export function createApp({
   matchAsker = createMatchAsker({ ballStore }),
   askRateLimiter = createUserRateLimiter({ maxRequests: 6, windowMs: 10_000 }),
   commentaryWorker,
+  cricketFeed,
   onChatMessage,
   simulator,
   simulatorEnabled = true,
@@ -79,6 +82,7 @@ export function createApp({
       matchAsker,
       askRateLimiter,
       commentaryWorker,
+      cricketFeed,
       onChatMessage,
       simulator,
       simulatorEnabled,

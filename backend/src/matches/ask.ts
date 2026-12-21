@@ -343,8 +343,8 @@ export function createMatchAsker({
   groqApiKey,
   geminiApiKey,
   groqModel = 'openai/gpt-oss-20b',
-  geminiModel = 'gemini-2.5-flash',
-  timeoutMs = 2500,
+  geminiModel = 'gemini-3.5-flash-lite',
+  timeoutMs = 5000,
   fetchFn = fetch,
 }: MatchAskerOptions): MatchAsker {
   async function classifyWithAi(

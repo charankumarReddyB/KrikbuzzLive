@@ -13,6 +13,7 @@ import {
 } from '../matches/scoreboard.js'
 import { DEMO_MATCH_ID, DEMO_TOTAL_OVERS } from '../matches/script.js'
 import type { CommentaryWorker } from '../matches/commentary.js'
+import type { LiveCricketFeed } from '../matches/cricketFeed.js'
 import type { UserRateLimiter } from '../matches/rateLimit.js'
 import type { MatchSimulator } from '../matches/simulator.js'
 import { createOptionalAuth, createRequireAuth, requireRole } from '../middleware/auth.js'
@@ -39,6 +40,7 @@ export interface MatchesRouterOptions {
   matchAsker: MatchAsker
   askRateLimiter: UserRateLimiter
   commentaryWorker?: CommentaryWorker
+  cricketFeed?: LiveCricketFeed
   onChatMessage?: (matchId: string, message: ChatMessage) => void
   simulator?: MatchSimulator
   simulatorEnabled?: boolean
@@ -54,6 +56,7 @@ export function createMatchesRouter({
   matchAsker,
   askRateLimiter,
   commentaryWorker,
+  cricketFeed,
   onChatMessage,
   simulator,
   simulatorEnabled = true,
@@ -61,14 +64,20 @@ export function createMatchesRouter({
   const router = Router()
   const requireAuth = createRequireAuth(authService)
   const optionalAuth = createOptionalAuth(authService)
+  const isKnownMatch = (matchId: string) =>
+    KNOWN_MATCH_IDS.has(matchId) || Boolean(cricketFeed?.hasMatch(matchId))
 
   router.get('/', async (_req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
-      const current = await ballStore.getCurrentCycleBalls(DEMO_MATCH_ID)
+      const [current, liveMatches] = await Promise.all([
+        ballStore.getCurrentCycleBalls(DEMO_MATCH_ID),
+        cricketFeed ? cricketFeed.getMatches() : Promise.resolve([]),
+      ])
       const demoMatch = buildDemoMatchSummary(current.balls, current.lastSeq, current.cycle)
       const commentaryUsage = commentaryWorker ? await commentaryWorker.getUsage() : undefined
+      const extraMatches = liveMatches.length > 0 ? liveMatches : STATIC_MATCHES
       res.status(200).json({
-        matches: [demoMatch, ...STATIC_MATCHES],
+        matches: [demoMatch, ...extraMatches],
         ...(commentaryUsage ? { commentaryUsage } : {}),
       })
     } catch (error) {
@@ -79,7 +88,7 @@ export function createMatchesRouter({
   router.get('/:id/balls', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       const matchId = req.params.id
-      if (!KNOWN_MATCH_IDS.has(matchId)) {
+      if (!isKnownMatch(matchId)) {
         res.status(404).json({ error: 'Match not found.' })
         return
       }

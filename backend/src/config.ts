@@ -14,7 +14,10 @@ export interface AppConfig {
   groqApiKey?: string
   geminiApiKey?: string
   groqModel: string
+  geminiModel: string
   commentaryDailyCap: number
+  cricketApiKey?: string
+  cricketCacheTtlMs: number
 }
 
 function readRequiredEnv(name: string): string {
@@ -46,6 +49,12 @@ export function loadConfig(): AppConfig {
     throw new Error(`Invalid COMMENTARY_DAILY_CAP environment variable: ${rawCap}`)
   }
 
+  const rawCacheTtl = process.env.CRICKET_CACHE_TTL_MS?.trim() || '90000'
+  const cricketCacheTtlMs = Number(rawCacheTtl)
+  if (!Number.isInteger(cricketCacheTtlMs) || cricketCacheTtlMs < 1000) {
+    throw new Error(`Invalid CRICKET_CACHE_TTL_MS environment variable: ${rawCacheTtl}`)
+  }
+
   return {
     port,
     supabaseUrl: readRequiredEnv('SUPABASE_URL'),
@@ -55,6 +64,9 @@ export function loadConfig(): AppConfig {
     groqApiKey: process.env.GROQ_API_KEY?.trim() || undefined,
     geminiApiKey: process.env.GEMINI_API_KEY?.trim() || undefined,
     groqModel: process.env.GROQ_MODEL?.trim() || 'openai/gpt-oss-20b',
+    geminiModel: process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite',
     commentaryDailyCap,
+    cricketApiKey: process.env.CRICKET_API_KEY?.trim() || undefined,
+    cricketCacheTtlMs,
   }
 }

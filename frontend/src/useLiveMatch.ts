@@ -176,9 +176,28 @@ export function useLiveMatch(matchId = 'demo'): LiveMatchState {
 
     bootstrap()
 
+    // Refresh match list every 60s so external live cricket scores stay current.
+    const poll = window.setInterval(async () => {
+      if (disposedRef.current) return
+      try {
+        const res = await api.matches()
+        if (disposedRef.current) return
+        setMatches((prev) => {
+          const prevDemo = prev.find((m) => m.id === matchId)
+          return res.matches.map((m) =>
+            m.id === matchId && prevDemo && prevDemo.latestSeq >= m.latestSeq ? prevDemo : m,
+          )
+        })
+        if (res.commentaryUsage) setCommentaryUsage(res.commentaryUsage)
+      } catch {
+        /* Keep current matches if periodic refresh fails. */
+      }
+    }, 60_000)
+
     return () => {
       disposedRef.current = true
       controller.abort()
+      window.clearInterval(poll)
       window.clearTimeout(retryTimerRef.current)
       wsRef.current?.close()
       wsRef.current = null
