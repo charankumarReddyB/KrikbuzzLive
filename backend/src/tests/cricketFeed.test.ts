@@ -541,4 +541,107 @@ describe('Live Cricket API feed (CricAPI / CricketData)', () => {
     assert.equal(feed.getMeta().quotaExhausted, undefined)
     assert.equal(feed.getMeta().callsToday, 1)
   })
+
+  it('returns GET /api/matches with demo match in under 500ms during a 10-second CricketData delay and under failures/quota exhaustion', async () => {
+    const ballStore = createInMemoryBallStore()
+    let fetchCalls = 0
+    let releaseSlowApi!: () => void
+    const slowApiGate = new Promise<void>((resolve) => {
+      releaseSlowApi = resolve
+    })
+    const slowFallbackTimer = setTimeout(releaseSlowApi, 10_000)
+    slowFallbackTimer.unref?.()
+
+    const slowFeed = createLiveCricketFeed({
+      apiKey: 'slow-key',
+      timeoutMs: 12_000,
+      cacheTtlMs: 180_000,
+      fetchFn: async () => {
+        fetchCalls += 1
+        await slowApiGate
+        return new Response(JSON.stringify({ status: 'success', data: [] }), { status: 200 })
+      },
+    })
+
+    const app = createApp({ authService: stubAuth, ballStore, cricketFeed: slowFeed })
+
+    try {
+      const t0 = Date.now()
+      const res = await request(app).get('/api/matches')
+      const elapsedMs = Date.now() - t0
+
+      assert.equal(res.status, 200)
+      assert.ok(elapsedMs < 500, `Expected GET /api/matches < 500ms on 10s delay, took ${elapsedMs}ms`)
+      assert.ok(res.body.matches.some((m: { id: string }) => m.id === 'demo'))
+
+      // 50 concurrent clients opening the site trigger at most 1 shared API call across the cache window
+      const burstStart = Date.now()
+      const responses = await Promise.all(Array.from({ length: 50 }, () => request(app).get('/api/matches')))
+      const burstElapsedMs = Date.now() - burstStart
+
+      assert.ok(burstElapsedMs < 500, `Expected 50 concurrent GET /api/matches < 500ms, took ${burstElapsedMs}ms`)
+      assert.equal(fetchCalls, 1, `Expected 1 shared external fetch across 50 clients, got ${fetchCalls}`)
+      for (const r of responses) {
+        assert.equal(r.status, 200)
+        assert.ok(r.body.matches.some((m: { id: string }) => m.id === 'demo'))
+      }
+    } finally {
+      clearTimeout(slowFallbackTimer)
+      releaseSlowApi()
+    }
+
+    // Also verify failing & quota-exhausted feed returns demo match in <500ms
+    const failingFeed = createLiveCricketFeed({
+      apiKey: 'quota-key',
+      fetchFn: async () =>
+        new Response(JSON.stringify({ status: 'failure', reason: 'Blocked for today' }), { status: 200 }),
+    })
+    const failApp = createApp({ authService: stubAuth, ballStore, cricketFeed: failingFeed })
+    const failStart = Date.now()
+    const failRes = await request(failApp).get('/api/matches')
+    assert.equal(failRes.status, 200)
+    assert.ok(Date.now() - failStart < 500)
+    assert.ok(failRes.body.matches.some((m: { id: string }) => m.id === 'demo'))
+  })
+
+  it('deduplicates 50 concurrent GET /api/matches clients to a single API call per cache window', async () => {
+    const ballStore = createInMemoryBallStore()
+    let fetchCalls = 0
+    const feed = createLiveCricketFeed({
+      apiKey: 'shared-cache-key',
+      cacheTtlMs: 180_000,
+      fetchFn: async () => {
+        fetchCalls += 1
+        await new Promise((r) => setTimeout(r, 40))
+        return new Response(
+          JSON.stringify({
+            status: 'success',
+            info: { hitsToday: 1, hitsLimit: 100 },
+            data: [
+              {
+                id: 'real-shared-1',
+                ms: 'live',
+                t1: 'India [IND]',
+                t2: 'England [ENG]',
+                t1s: '88/1 (10.0)',
+                t2s: '',
+                status: 'India batting',
+                series: 'Test Series',
+              },
+            ],
+          }),
+          { status: 200 },
+        )
+      },
+    })
+
+    const app = createApp({ authService: stubAuth, ballStore, cricketFeed: feed })
+    const responses = await Promise.all(Array.from({ length: 50 }, () => request(app).get('/api/matches')))
+    assert.equal(fetchCalls, 1)
+    for (const r of responses) {
+      assert.equal(r.status, 200)
+      assert.ok(r.body.matches.some((m: { id: string }) => m.id === 'demo'))
+      assert.ok(r.body.matches.some((m: { id: string }) => m.id === 'real-shared-1'))
+    }
+  })
 })

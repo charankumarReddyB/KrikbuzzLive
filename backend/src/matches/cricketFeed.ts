@@ -48,6 +48,7 @@ export interface LiveCricketFeedOptions {
 
 export interface LiveCricketFeed {
   getMatches(options?: { forceRefresh?: boolean }): Promise<MatchSummary[]>
+  getCachedMatches(): MatchSummary[]
   hasMatch(matchId: string): boolean
   getMeta(): ExternalFeedMeta
 }
@@ -583,6 +584,10 @@ export function createLiveCricketFeed({
 
       inFlight = fetchFresh()
       return inFlight
+    },
+
+    getCachedMatches(): MatchSummary[] {
+      return cachedMatches
     },
 
     hasMatch(matchId: string): boolean {

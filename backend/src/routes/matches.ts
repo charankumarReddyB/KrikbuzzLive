@@ -48,6 +48,7 @@ export interface MatchesRouterOptions {
   simulator?: MatchSimulator
   simulatorEnabled?: boolean
   getWsMetrics?: () => WsFanoutMetrics | undefined
+  externalFeedWaitMs?: number
 }
 
 export function createMatchesRouter({
@@ -66,6 +67,7 @@ export function createMatchesRouter({
   simulator,
   simulatorEnabled = true,
   getWsMetrics,
+  externalFeedWaitMs = 250,
 }: MatchesRouterOptions): Router {
   const router = Router()
   const requireAuth = createRequireAuth(authService)
@@ -76,9 +78,30 @@ export function createMatchesRouter({
   router.get('/', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true'
+      const resolveLiveMatches = async () => {
+        if (!cricketFeed) return []
+        const pending = cricketFeed.getMatches({ forceRefresh })
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const timedOut = Symbol('timeout')
+        const outcome = await Promise.race([
+          pending,
+          new Promise<typeof timedOut>((resolve) => {
+            timer = setTimeout(() => resolve(timedOut), externalFeedWaitMs)
+            timer.unref?.()
+          }),
+        ])
+        if (timer) clearTimeout(timer)
+        if (outcome === timedOut) {
+          // Keep shared in-flight request running in background; serve cached or fallback matches immediately.
+          void pending.catch(() => [])
+          return cricketFeed.getCachedMatches()
+        }
+        return outcome
+      }
+
       const [current, liveMatches] = await Promise.all([
         ballStore.getCurrentCycleBalls(DEMO_MATCH_ID),
-        cricketFeed ? cricketFeed.getMatches({ forceRefresh }) : Promise.resolve([]),
+        resolveLiveMatches(),
       ])
       const demoMatch = buildDemoMatchSummary(current.balls, current.lastSeq, current.cycle)
       const commentaryUsage = commentaryWorker ? await commentaryWorker.getUsage() : undefined
