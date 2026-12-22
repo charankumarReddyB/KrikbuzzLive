@@ -103,7 +103,11 @@ export function createMatchesRouter({
         ballStore.getCurrentCycleBalls(DEMO_MATCH_ID),
         resolveLiveMatches(),
       ])
-      const demoMatch = buildDemoMatchSummary(current.balls, current.lastSeq, current.cycle)
+      const demoMatch = {
+        ...buildDemoMatchSummary(current.balls, current.lastSeq, current.cycle),
+        simulatorRunning: Boolean(simulator?.isRunning()),
+        simulatorEnabled,
+      }
       const commentaryUsage = commentaryWorker ? await commentaryWorker.getUsage() : undefined
       const feedMeta = cricketFeed ? cricketFeed.getMeta() : undefined
       const wsMetrics = getWsMetrics?.()

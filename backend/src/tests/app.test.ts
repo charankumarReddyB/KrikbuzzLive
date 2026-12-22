@@ -1,14 +1,22 @@
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
+import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { after, before, describe, it } from 'node:test'
 import request from 'supertest'
 import { createApp } from '../app.js'
+import { parseEmailList } from '../config.js'
+import { createInMemoryPredictionStore } from '../matches/predictionStore.js'
+import { createOverScorer } from '../matches/scorer.js'
+import { DEMO_MATCH_ID, DEMO_SCRIPT } from '../matches/script.js'
+import { createMatchSimulator } from '../matches/simulator.js'
+import { createInMemoryBallStore } from '../matches/store.js'
 import { createRequireAuth, requireRole } from '../middleware/auth.js'
 import { createSupabaseAuthService } from '../supabase.js'
-import { AppError, type AuthService, type AuthUser, type LoginInput, type SignupInput } from '../types.js'
+import { AppError, type AuthService, type AuthUser, type BallEvent, type LoginInput, type SignupInput } from '../types.js'
+import { attachWebSocketServer } from '../ws.js'
 
 function createFakeAuthService() {
   const usersByEmail = new Map<string, { user: AuthUser; password: string }>()
@@ -387,5 +395,303 @@ describe('Google OAuth start, exchange, and PKCE security', () => {
       () => realAuth.exchangeGoogleOAuth!({ code: 'abc', pkceToken: `${started.pkceToken}tampered` }),
       /expired or invalid/i,
     )
+  })
+})
+
+describe('Admin role end-to-end: ADMIN_EMAILS, Supabase server-only role checks, expired tokens, and simulator pause/resume safety', () => {
+  it('enforces RLS lockout on profiles in schema.sql and promotes only ADMIN_EMAILS on Supabase signup', async () => {
+    const schemaPath = path.resolve(process.cwd(), 'supabase/schema.sql')
+    const schemaSql = fs.readFileSync(schemaPath, 'utf8')
+    assert.match(schemaSql, /alter table public\.profiles enable row level security/i)
+    assert.match(schemaSql, /revoke all on table public\.profiles from anon, authenticated/i)
+    assert.match(schemaSql, /grant all on table public\.profiles to service_role/i)
+    assert.doesNotMatch(schemaSql, /create policy .* on public\.profiles/i)
+
+    assert.deepEqual(
+      parseEmailList(' Admin@Example.com , boss@example.com , admin@example.com , '),
+      ['admin@example.com', 'boss@example.com'],
+    )
+
+    const insertedProfiles: Array<{ id: string; name: string; role: string }> = []
+    const originalFetch = globalThis.fetch
+
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const parsed = new URL(urlStr)
+
+      if (parsed.pathname === '/auth/v1/admin/users' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body ?? '{}')) as { email?: string }
+        const uid = body.email === 'boss@example.com' ? 'admin-uid-1' : 'fan-uid-1'
+        return new Response(
+          JSON.stringify({ id: uid, email: body.email, app_metadata: {}, user_metadata: {} }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+
+      if (parsed.pathname === '/rest/v1/profiles' && init?.method === 'POST') {
+        const raw = JSON.parse(String(init.body ?? '{}')) as
+          | { id: string; name: string; role: string }
+          | Array<{ id: string; name: string; role: string }>
+        const row = Array.isArray(raw) ? raw[0] : raw
+        insertedProfiles.push(row)
+        return new Response(JSON.stringify(row), {
+          status: 201,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+
+      if (parsed.pathname === '/auth/v1/token' && parsed.searchParams.get('grant_type') === 'password') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { email?: string }
+        const token = body.email === 'boss@example.com' ? 'jwt-admin-boss' : 'jwt-fan-normal'
+        const uid = body.email === 'boss@example.com' ? 'admin-uid-1' : 'fan-uid-1'
+        return new Response(
+          JSON.stringify({
+            access_token: token,
+            refresh_token: 'mock-refresh-token',
+            token_type: 'bearer',
+            expires_in: 3600,
+            expires_at: Math.floor(Date.now() / 1000) + 3600,
+            user: {
+              id: uid,
+              aud: 'authenticated',
+              role: 'authenticated',
+              email: body.email,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+
+      if (parsed.pathname === '/auth/v1/user') {
+        const authHeader =
+          init?.headers instanceof Headers
+            ? init.headers.get('authorization')
+            : (init?.headers as Record<string, string> | undefined)?.Authorization ??
+              (init?.headers as Record<string, string> | undefined)?.authorization
+        const token = String(authHeader ?? '').replace(/^Bearer\s+/i, '')
+        if (token === 'expired-jwt') {
+          return new Response(JSON.stringify({ message: 'invalid JWT: token is expired' }), {
+            status: 401,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        }
+        const isBoss = token === 'jwt-admin-boss'
+        return new Response(
+          JSON.stringify({
+            id: isBoss ? 'admin-uid-1' : 'fan-uid-1',
+            email: isBoss ? 'boss@example.com' : 'regular@example.com',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+
+      if (parsed.pathname === '/rest/v1/profiles' && (!init?.method || init.method === 'GET')) {
+        const idParam = parsed.searchParams.get('id') ?? ''
+        const isBoss = idParam === 'eq.admin-uid-1'
+        const profile = {
+          id: isBoss ? 'admin-uid-1' : 'fan-uid-1',
+          name: isBoss ? 'Boss Admin' : 'Regular Fan',
+          role: isBoss ? 'admin' : 'fan',
+        }
+        return new Response(JSON.stringify(profile), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+
+      return originalFetch(input, init)
+    }) as typeof fetch
+
+    try {
+      const authService = createSupabaseAuthService({
+        supabaseUrl: 'https://example.supabase.co',
+        supabaseAnonKey: 'anon-key',
+        supabaseServiceRoleKey: 'service-role-secret-test',
+        adminEmails: ['boss@example.com'],
+      })
+
+      const app = createApp({ authService })
+
+      // 1. Regular signup passing role: "admin" in request body MUST still get 'fan'
+      const tamperedSignup = await request(app)
+        .post('/api/auth/signup')
+        .send({ name: 'Regular Fan', email: 'regular@example.com', password: 'password123', role: 'admin' })
+      assert.equal(tamperedSignup.status, 201)
+      assert.equal(tamperedSignup.body.user.role, 'fan')
+
+      // 2. Listed ADMIN_EMAILS email (case-insensitive) gets 'admin' on signup
+      const adminSignup = await request(app)
+        .post('/api/auth/signup')
+        .send({ name: 'Boss Admin', email: 'BOSS@example.com', password: 'password123' })
+      assert.equal(adminSignup.status, 201)
+      assert.equal(adminSignup.body.user.role, 'admin')
+
+      assert.deepEqual(
+        insertedProfiles.map((p) => ({ id: p.id, role: p.role })),
+        [
+          { id: 'fan-uid-1', role: 'fan' },
+          { id: 'admin-uid-1', role: 'admin' },
+        ],
+      )
+
+      // 3. Test /simulate against no token (401), expired token (401), fan token (403), admin token (200)
+      const noTokenRes = await request(app).post('/api/matches/demo/simulate').send({ action: 'start' })
+      assert.equal(noTokenRes.status, 401)
+
+      const expiredRes = await request(app)
+        .post('/api/matches/demo/simulate')
+        .set('Authorization', 'Bearer expired-jwt')
+        .send({ action: 'start' })
+      assert.equal(expiredRes.status, 401)
+
+      const fanRes = await request(app)
+        .post('/api/matches/demo/simulate')
+        .set('Authorization', `Bearer ${tamperedSignup.body.token}`)
+        .send({ action: 'start' })
+      assert.equal(fanRes.status, 403)
+      assert.equal(fanRes.body.error, 'Admin access required.')
+
+      const adminRes = await request(app)
+        .post('/api/matches/demo/simulate')
+        .set('Authorization', `Bearer ${adminSignup.body.token}`)
+        .send({ action: 'stop' })
+      assert.equal(adminRes.status, 200)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+
+  it('stopping and starting simulator preserves predictions, WS reconnect, and full loop continuity', async () => {
+    const ballStore = createInMemoryBallStore()
+    const predictionStore = createInMemoryPredictionStore()
+    const fakeAuth = createFakeAuthService()
+    const fanToken = fakeAuth.seedUser('fan@example.com', 'password123', 'Fan', 'fan').token
+    const adminToken = fakeAuth.seedUser('admin@example.com', 'password123', 'Admin', 'admin').token
+
+    let hub: ReturnType<typeof attachWebSocketServer> | undefined
+    const scorer = createOverScorer({
+      ballStore,
+      predictionStore,
+      matchId: DEMO_MATCH_ID,
+    })
+
+    const sim = createMatchSimulator({
+      ballStore,
+      intervalMs: 25,
+      onBall: (event) => hub?.broadcast(event),
+      onAfterBall: (event, cycleBalls) => scorer.scheduleSettle(event, cycleBalls),
+    })
+
+    const app = createApp({
+      authService: fakeAuth.service,
+      ballStore,
+      predictionStore,
+      simulator: sim,
+      simulatorEnabled: true,
+    })
+
+    const server = http.createServer(app)
+    hub = attachWebSocketServer(server, ballStore)
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const addr = server.address()
+    const port = typeof addr === 'object' && addr ? addr.port : 0
+
+    try {
+      await sim.init()
+      // Advance 3 balls into Cycle 1 Over 1
+      await sim.step()
+      await sim.step()
+      await sim.step()
+
+      const startRes = await request(app)
+        .post('/api/matches/demo/simulate')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ action: 'start' })
+      assert.equal(startRes.status, 200)
+      assert.equal(startRes.body.running, true)
+
+      const stopRes = await request(app)
+        .post('/api/matches/demo/simulate')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ action: 'stop' })
+      assert.equal(stopRes.status, 200)
+      assert.equal(stopRes.body.running, false)
+
+      const matchesWhileStopped = await request(app).get('/api/matches')
+      const demoStopped = matchesWhileStopped.body.matches.find((m: { id: string }) => m.id === 'demo')
+      assert.equal(demoStopped.simulatorRunning, false)
+      assert.equal(demoStopped.simulatorEnabled, true)
+      assert.equal(demoStopped.currentCycle, 1)
+      assert.equal(demoStopped.latestSeq, 3)
+
+      // Predictions remain intact while stopped (Over 2 is open and accepted; Over 1 is locked)
+      const predRes = await request(app)
+        .post('/api/matches/demo/predictions')
+        .set('Authorization', `Bearer ${fanToken}`)
+        .send({ innings: 2, over: 2, bucket: '6-10' })
+      assert.equal(predRes.status, 201)
+
+      // Reconnect while stopped still delivers missed balls 2..3 cleanly
+      const { WebSocket } = await import('ws')
+      const replayed = await new Promise<BallEvent[]>((resolve, reject) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?matchId=demo&since=1`)
+        const list: BallEvent[] = []
+        const t = setTimeout(() => {
+          ws.close()
+          resolve(list)
+        }, 250)
+        ws.on('message', (raw) => {
+          const msg = JSON.parse(String(raw)) as BallEvent
+          if (msg.type === 'ball') {
+            list.push(msg)
+            if (list.length === 2) {
+              clearTimeout(t)
+              ws.close()
+              resolve(list)
+            }
+          }
+        })
+        ws.once('error', reject)
+      })
+      assert.deepEqual(replayed.map((b) => b.seq), [2, 3])
+
+      // Resume simulator and run through end of Cycle 1 into Cycle 2
+      const resumeRes = await request(app)
+        .post('/api/matches/demo/simulate')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ action: 'start' })
+      assert.equal(resumeRes.status, 200)
+      assert.equal(resumeRes.body.running, true)
+
+      const matchesWhileRunning = await request(app).get('/api/matches')
+      const demoRunning = matchesWhileRunning.body.matches.find((m: { id: string }) => m.id === 'demo')
+      assert.equal(demoRunning.simulatorRunning, true)
+
+      const loopDeadline = Date.now() + 4000
+      while (Date.now() < loopDeadline) {
+        const balls = await ballStore.getBallsSince(DEMO_MATCH_ID, 0)
+        if (balls.length >= DEMO_SCRIPT.length + 2) break
+        await new Promise((r) => setTimeout(r, 30))
+      }
+      sim.stop()
+      await scorer.settlePendingNow()
+
+      const allBalls = await ballStore.getBallsSince(DEMO_MATCH_ID, 0)
+      assert.ok(allBalls.length >= DEMO_SCRIPT.length + 2)
+      assert.equal(allBalls[allBalls.length - 1].cycle, 2)
+      for (let i = 1; i < allBalls.length; i += 1) {
+        assert.equal(allBalls[i].seq, allBalls[i - 1].seq + 1)
+      }
+
+      const lb = await request(app).get('/api/matches/demo/leaderboard')
+      assert.equal(lb.status, 200)
+      assert.equal(lb.body.leaderboard.length, 1)
+      assert.ok(lb.body.leaderboard[0].settledCount >= 1)
+    } finally {
+      sim.stop()
+      scorer.stop()
+      await hub.close()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
   })
 })

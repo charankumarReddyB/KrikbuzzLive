@@ -434,6 +434,7 @@ export function Admin({
   isOnline = true,
   wsStatus,
   onRetry,
+  onRefresh,
 }: {
   matches: MatchSummary[]
   balls: BallEvent[]
@@ -445,13 +446,38 @@ export function Admin({
   isOnline?: boolean
   wsStatus?: WsStatus
   onRetry?: () => void
+  onRefresh?: () => Promise<void> | void
 }) {
   const [tab, setTab] = useState(0)
   const [status, setStatus] = useState('Not checked')
   const [simMessage, setSimMessage] = useState('')
+  const [simError, setSimError] = useState('')
+  const [simOverrideRunning, setSimOverrideRunning] = useState<boolean | null>(null)
   const [simBusy, setSimBusy] = useState(false)
   const abort = useRef<AbortController | null>(null)
   useEffect(() => () => abort.current?.abort(), [])
+
+  const demoMatch = matches.find((m) => m.id === 'demo')
+  useEffect(() => {
+    if (typeof demoMatch?.simulatorRunning === 'boolean') {
+      setSimOverrideRunning(demoMatch.simulatorRunning)
+    }
+  }, [demoMatch?.simulatorRunning])
+
+  const latestBall = balls.at(-1)
+  const currentCycle = latestBall?.cycle ?? demoMatch?.currentCycle ?? 1
+  const latestSeq = Math.max(latestBall?.seq ?? 0, demoMatch?.latestSeq ?? 0)
+  const simEnabled = demoMatch?.simulatorEnabled ?? true
+  const simRunning = simOverrideRunning ?? demoMatch?.simulatorRunning ?? false
+  const simStateLabel = !demoMatch
+    ? 'Loading…'
+    : !simEnabled
+      ? 'Disabled (SIMULATOR_ENABLED=false)'
+      : simRunning
+        ? 'Running'
+        : 'Stopped'
+  const roleLabel = role === 'admin' ? 'Admin (verified)' : role === 'fan' ? 'Fan (verified)' : 'Guest (not signed in)'
+
   async function health() {
     if (!isOnline) return
     abort.current?.abort()
@@ -466,24 +492,90 @@ export function Admin({
   }
   async function toggleSim(action: 'start' | 'stop') {
     if (!isOnline || !token || simBusy) return
-    setSimBusy(true); setSimMessage('')
+    setSimBusy(true); setSimMessage(''); setSimError('')
     try {
       const res = await api.simulate('demo', action, token)
-      setSimMessage(`Simulator ${res.status} (running: ${String(res.running ?? action === 'start')})`)
+      const nextRunning = typeof res.running === 'boolean' ? res.running : action === 'start'
+      setSimOverrideRunning(nextRunning)
+      setSimMessage(`Simulator ${res.status} (running: ${String(nextRunning)})`)
+      await onRefresh?.()
     } catch (err) {
-      setSimMessage(err instanceof Error ? err.message : 'Simulator request failed.')
+      setSimError(err instanceof Error ? err.message : 'Simulator request failed.')
     } finally {
       setSimBusy(false)
     }
   }
   const isAdmin = role === 'admin'
-  return <><PageTitle title="Admin console" eyebrow="Operations" description={isAdmin ? 'Admin controls verified by the server.' : 'Read-only view. Admin actions require an admin account.'}/><div className="space-y-3"><StatusNotice isOnline={isOnline} wsStatus={wsStatus} offlineText="You are offline. Live controls and health checks require connectivity."/><Toggle label="Operations sections" options={['Overview', 'Matches', 'Users', 'Activity', 'System']} selected={tab} setSelected={setTab}/><section className={`${panel} p-5`}>
+  const simControls = isAdmin ? (
+    <div className="mt-4 space-y-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          disabled={!isOnline || !simEnabled || simBusy || simRunning}
+          onClick={() => toggleSim('start')}
+          className={primary}
+        >
+          {simBusy ? 'Working…' : 'Start simulator'}
+        </button>
+        <button
+          type="button"
+          disabled={!isOnline || !simEnabled || simBusy || !simRunning}
+          onClick={() => toggleSim('stop')}
+          className={secondary}
+        >
+          Stop simulator
+        </button>
+        {onRefresh && (
+          <button
+            type="button"
+            disabled={!isOnline || simBusy}
+            onClick={() => onRefresh()}
+            className={secondary}
+          >
+            Refresh status
+          </button>
+        )}
+      </div>
+      {!simEnabled && (
+        <p className="text-muted">Simulator is disabled on this server instance (SIMULATOR_ENABLED=false).</p>
+      )}
+      {simMessage && (
+        <p role="status" aria-live="polite" className="text-accent">
+          {simMessage}
+        </p>
+      )}
+      {simError && (
+        <p role="alert" className="text-wicket">
+          {simError}
+        </p>
+      )}
+    </div>
+  ) : (
+    <div role="status" className="mt-4 rounded-lg border border-[#6e5624] bg-[#453719] px-4 py-3">
+      <p className="font-bold text-[#ffe094]">Admin access required</p>
+      <p className="mt-1 text-sm text-[#ffe094]/90">
+        Your server role is <strong>{role ?? 'guest'}</strong>. Only admins can start or stop the simulator (POST /api/matches/demo/simulate returns HTTP 403 for fans even from the browser console).
+      </p>
+    </div>
+  )
+
+  return <><PageTitle title="Admin console" eyebrow="Operations" description={isAdmin ? 'Admin controls verified by the server.' : 'Read-only view. Admin access required to control the simulator.'}/><div className="space-y-3"><StatusNotice isOnline={isOnline} wsStatus={wsStatus} offlineText="You are offline. Live controls and health checks require connectivity."/>
+    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <div className={`${panel} p-4`}><p className="text-xs font-bold tracking-wider text-muted uppercase">Server role</p><p className={`mt-1 text-lg font-bold ${isAdmin ? 'text-accent' : 'text-ink'}`}>{roleLabel}</p></div>
+      <div className={`${panel} p-4`}><p className="text-xs font-bold tracking-wider text-muted uppercase">Simulator state</p><p className={`mt-1 text-lg font-bold ${simRunning && simEnabled ? 'text-accent' : 'text-[#ffe094]'}`}>{simStateLabel}</p></div>
+      <div className={`${panel} p-4`}><p className="text-xs font-bold tracking-wider text-muted uppercase">Current cycle</p><p className="mt-1 text-lg font-bold tabular-nums text-ink">Cycle {currentCycle}</p></div>
+      <div className={`${panel} p-4`}><p className="text-xs font-bold tracking-wider text-muted uppercase">Latest seq</p><p className="mt-1 text-lg font-bold tabular-nums text-ink">#{latestSeq}</p></div>
+    </div>
+    <Toggle label="Operations sections" options={['Overview', 'Matches', 'Users', 'Activity', 'System']} selected={tab} setSelected={setTab}/><section className={`${panel} p-5`}>
     <SectionTitle icon="shield">{['Overview', 'Match management', 'User overview', 'Match activity', 'System status'][tab]}</SectionTitle>
     {loading && matches.length === 0 ? <LoadingSkeleton/> : error && matches.length === 0 ? <Empty title="Operations data unavailable"><p>{error}</p>{onRetry && <button type="button" className={`${secondary} mt-3`} disabled={!isOnline} onClick={onRetry}>Retry</button>}</Empty> : <>
-      {tab === 0 && <p className="mt-3 text-muted">{matches.length} fixtures · {matches.filter((m) => m.type === 'Live').length} live · {balls.length} deliveries buffered.</p>}
-      {tab === 1 && <>{matches.length === 0 ? <p className="mt-3 text-muted">No active fixtures loaded yet.</p> : <><p className="mt-3 text-muted">India vs Australia (demo). Starting or stopping the server simulator is enforced on the backend for admin users only.</p><div className="mt-4 flex flex-wrap gap-2"><button type="button" disabled={!isOnline || !isAdmin || simBusy} onClick={() => toggleSim('start')} className={primary}>Start simulation</button><button type="button" disabled={!isOnline || !isAdmin || simBusy} onClick={() => toggleSim('stop')} className={secondary}>Stop simulation</button></div>{!isAdmin && <p className="mt-2 text-muted">Sign in with an admin account to control simulation.</p>}{simMessage && <p role="status" aria-live="polite" className="mt-3 text-accent">{simMessage}</p>}</>}</>}
-      {tab === 2 && <p className="mt-3 text-muted">Signed in role: {role ?? 'guest'}. Roles are read from the server profiles table.</p>}
-      {tab === 3 && (balls.length ? <ul className="mt-3 space-y-2 text-muted">{balls.slice(-5).reverse().map((b) => <li key={b.seq} className="break-words">#{b.seq} · {b.over} · {b.bowler} to {b.batter} ({b.ball})</li>)}</ul> : <p className="mt-3 text-muted">No deliveries buffered yet.</p>)}
+      {tab === 0 && <>
+        <p className="mt-3 text-muted">{matches.length} fixtures · {matches.filter((m) => m.type === 'Live').length} live · {balls.length} deliveries buffered in UI.</p>
+        {simControls}
+      </>}
+      {tab === 1 && <>{matches.length === 0 ? <p className="mt-3 text-muted">No active fixtures loaded yet.</p> : <><p className="mt-3 text-muted">India vs Australia (demo). Starting or stopping the server simulator is enforced on the backend for admin users only.</p>{simControls}</>}</>}
+      {tab === 2 && <p className="mt-3 text-muted">Server-verified role: <strong className="text-ink">{role ?? 'guest'}</strong>. Roles are stored in the server-only Postgres profiles table and read via Bearer token verification.</p>}
+      {tab === 3 && (balls.length ? <ul className="mt-3 space-y-2 text-muted">{balls.slice(-5).reverse().map((b) => <li key={b.seq} className="break-words">#{b.seq} · Cycle {b.cycle} · {b.over} · {b.bowler} to {b.batter} ({b.ball})</li>)}</ul> : <p className="mt-3 text-muted">No deliveries buffered yet.</p>)}
       {tab === 4 && <><p role="status" aria-live="polite" className="mt-3 text-muted">{status}</p>{commentaryUsage && <p className="mt-2 text-muted">AI commentary quota ({commentaryUsage.dateUtc} UTC): {commentaryUsage.aiCallsToday} / {commentaryUsage.dailyCap} used ({commentaryUsage.remainingToday} remaining, {commentaryUsage.cachedDeliveries} cached deliveries).</p>}<button type="button" className={`${secondary} mt-3`} disabled={!isOnline || status === 'Checking…'} onClick={health}>Check API health</button></>}
     </>}
   </section></div></>

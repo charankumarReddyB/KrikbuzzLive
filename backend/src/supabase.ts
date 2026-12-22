@@ -14,6 +14,7 @@ export interface SupabaseConfig {
   supabaseUrl: string
   supabaseAnonKey: string
   supabaseServiceRoleKey: string
+  adminEmails?: readonly string[]
 }
 
 interface ProfileRow {
@@ -112,6 +113,14 @@ export function createSupabaseAuthService(config: SupabaseConfig): AuthService {
     config.supabaseServiceRoleKey,
     CLIENT_AUTH_OPTIONS,
   )
+  const adminEmailSet = new Set(
+    (config.adminEmails ?? []).map((email) => email.trim().toLowerCase()).filter(Boolean),
+  )
+
+  function resolveSignupRole(email: string): Role {
+    const normalized = email.trim().toLowerCase()
+    return normalized && adminEmailSet.has(normalized) ? 'admin' : 'fan'
+  }
 
   // Create a fresh stateless anon client per auth operation so sessions never leak across requests.
   const createAuthClient = (): SupabaseClient =>
@@ -150,12 +159,14 @@ export function createSupabaseAuthService(config: SupabaseConfig): AuthService {
       }
 
       const userId = created.user.id
+      const normalizedEmail = (created.user.email ?? email).trim().toLowerCase()
+      const assignedRole = resolveSignupRole(normalizedEmail)
 
-      // Always assign 'fan' server-side; clients can never pick their own role.
+      // Role is decided strictly on the server (ADMIN_EMAILS backup or SQL promotion); client roles are ignored.
       const { error: profileError } = await adminClient.from('profiles').insert({
         id: userId,
         name,
-        role: 'fan',
+        role: assignedRole,
       })
 
       if (profileError) {
@@ -184,7 +195,7 @@ export function createSupabaseAuthService(config: SupabaseConfig): AuthService {
           id: userId,
           email: created.user.email ?? email,
           name,
-          role: 'fan',
+          role: assignedRole,
         },
       }
     },
@@ -291,10 +302,11 @@ export function createSupabaseAuthService(config: SupabaseConfig): AuthService {
 
       if (!profile) {
         const displayName = extractOAuthName(email, tokenPayload.user.user_metadata)
+        const assignedRole = resolveSignupRole(email)
         const { error: insertError } = await adminClient.from('profiles').insert({
           id: userId,
           name: displayName,
-          role: 'fan',
+          role: assignedRole,
         })
         if (insertError) {
           profile = await readProfile(userId)
@@ -303,7 +315,7 @@ export function createSupabaseAuthService(config: SupabaseConfig): AuthService {
             throw new AppError(500, 'Failed to create user profile.')
           }
         } else {
-          profile = { id: userId, name: displayName, role: 'fan' }
+          profile = { id: userId, name: displayName, role: assignedRole }
         }
       }
 

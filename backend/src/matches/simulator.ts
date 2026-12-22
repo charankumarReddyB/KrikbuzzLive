@@ -41,6 +41,7 @@ export function createMatchSimulator({
   let leader = !producerLock
   let timer: ReturnType<typeof setInterval> | null = null
   let inFlightOver: { cycle: number; over: number } | null = null
+  let pendingRelease: Promise<void> | null = null
 
   async function ensureInitialized(): Promise<void> {
     if (initialized) return
@@ -62,6 +63,9 @@ export function createMatchSimulator({
   }
 
   async function tryStep(): Promise<BallEvent | null> {
+    if (pendingRelease) {
+      await pendingRelease
+    }
     if (producerLock) {
       const held = await producerLock.acquireOrRenew()
       if (!held) {
@@ -142,7 +146,14 @@ export function createMatchSimulator({
       clearInterval(timer)
       timer = null
     }
-    void producerLock?.release()
+    if (producerLock) {
+      pendingRelease = producerLock
+        .release()
+        .catch(() => undefined)
+        .finally(() => {
+          pendingRelease = null
+        })
+    }
     leader = false
   }
 

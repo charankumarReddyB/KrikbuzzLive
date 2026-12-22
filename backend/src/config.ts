@@ -23,7 +23,20 @@ export interface AppConfig {
   cricketCacheTtlMs: number
   cricketDailyCap: number
   frontendOrigins: string[]
+  adminEmails: string[]
   redisUrl?: string
+}
+
+export function parseEmailList(raw: string | undefined): string[] {
+  if (!raw) return []
+  return Array.from(
+    new Set(
+      raw
+        .split(',')
+        .map((email) => email.trim().toLowerCase())
+        .filter(Boolean),
+    ),
+  )
 }
 
 function readRequiredEnv(name: string): string {
@@ -102,6 +115,7 @@ export function loadConfig(): AppConfig {
     cricketCacheTtlMs,
     cricketDailyCap,
     frontendOrigins: parseAllowedOrigins(process.env.FRONTEND_ORIGIN),
+    adminEmails: parseEmailList(process.env.ADMIN_EMAILS),
     redisUrl: process.env.REDIS_URL?.trim() || undefined,
   }
 }

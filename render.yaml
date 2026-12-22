@@ -29,3 +29,5 @@ services:
         sync: false
       - key: REDIS_URL
         sync: false
+      - key: ADMIN_EMAILS
+        sync: false

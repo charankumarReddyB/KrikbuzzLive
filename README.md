@@ -60,6 +60,7 @@ All secrets stay on the backend only (`backend/.env` or Render Environment Varia
 - `SUPABASE_SERVICE_ROLE_KEY` (secret, backend only)
 - `FRONTEND_ORIGIN` (comma-separated browser origins for split Vercel + Render mode; leave unset for single-service mode)
 - `SIMULATOR_ENABLED` (`true` or `false`; set `false` locally if Render shares the same DB)
+- `ADMIN_EMAILS` (optional comma-separated emails granted `admin` role on signup, server-side backup to SQL)
 - `GROQ_API_KEY`
 - `GEMINI_API_KEY`
 - `GROQ_MODEL`
@@ -99,6 +100,32 @@ All secrets stay on the backend only (`backend/.env` or Render Environment Varia
    - **Build Command:** `npm run build`
    - **Output Directory:** `dist`
    - Add frontend env vars `VITE_API_BASE_URL` (`https://<render-service>.onrender.com`) and `VITE_WS_URL` (`wss://<render-service>.onrender.com/ws`), then redeploy Vercel.
+
+## Test accounts
+
+These are demo accounts for judging only. Roles are stored in Postgres `public.profiles` (locked down with Row Level Security and no client write access) and verified strictly on the server—client-sent roles during signup and requests with missing, expired, or fan tokens are always rejected by the backend.
+
+| Role | Email | Password |
+|---|---|---|
+| Fan | FAN_EMAIL_HERE | FAN_PASSWORD_HERE |
+| Admin | ADMIN_EMAIL_HERE | ADMIN_PASSWORD_HERE |
+
+### What each role can do and how to test it
+
+- **Fan:** Can watch live matches, replay balls, chat in Fan Zone, submit predictions, and use Ask AI. In the **Admin console** (`#/admin`), a fan sees **Admin access required** without admin controls, and calling `POST /api/matches/demo/simulate` (even manually from the browser DevTools console with their Bearer token) returns **HTTP `403`** (`{"error":"Admin access required."}`).
+- **Admin:** Has all fan capabilities plus starting/stopping the live demo simulator from the **Admin console** (`#/admin`), which calls `POST /api/matches/demo/simulate` and returns **HTTP `200`** with the updated `running` state, while `currentCycle` and `latestSeq` keep updating cleanly.
+
+### How admins are created
+
+1. **Supabase SQL (recommended primary method):** Have the user sign up as normal (creating their `'fan'` profile row), then promote them in the Supabase SQL Editor:
+   ```sql
+   update public.profiles
+   set role = 'admin'
+   where id = (
+     select id from auth.users where email = 'ADMIN_EMAIL_HERE'
+   );
+   ```
+2. **`ADMIN_EMAILS` backend env var (backup):** Set a comma-separated list of emails in the backend environment (`ADMIN_EMAILS` on Render or `backend/.env`). When any listed email signs up, the server assigns `role = 'admin'` instead of `'fan'`. Client-supplied `role` fields in `POST /api/auth/signup` are always ignored.
 
 ## Live URL verification
 

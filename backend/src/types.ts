@@ -144,6 +144,8 @@ export interface MatchSummary {
   lastUpdatedAt?: string
   inningsScores?: InningsScoreLine[]
   scoreboard?: ScoreboardSnapshot
+  simulatorRunning?: boolean
+  simulatorEnabled?: boolean
 }
 
 export type FeedConnectionState =
