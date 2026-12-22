@@ -48,9 +48,196 @@
 .rise { animation: rise .25s ease-out both }
 .trail { stroke-dasharray: 1; animation: draw .9s ease-out both }
 .fly { offset-rotate: 0deg; animation: fly .9s ease-out both }
-.stumps { animation: shake .3s .85s 2 }
-.bails { animation: bails .6s .85s ease-out forwards }
-@keyframes draw { from { stroke-dashoffset: 1 } }
-@keyframes fly { from { offset-distance: 0% } to { offset-distance: 100% } }
-@keyframes shake { 50% { transform: translateX(5px) } }
-@keyframes bails { to { transform: translateY(-35px); opacity: 0 } }
+
+.pitch-ball-in {
+  offset-rotate: 0deg;
+  animation: pitch-in .34s cubic-bezier(.3, .1, .8, .6) both;
+}
+.pitch-trail-in {
+  stroke-dasharray: 1;
+  animation: draw-fade .45s ease-out both;
+}
+.bat-swing-six,
+.bat-swing-four,
+.bat-swing-nudge,
+.bat-swing-defend,
+.runner-leg-f,
+.runner-leg-b,
+.stump-l,
+.stump-m,
+.stump-r,
+.bails-spin {
+  transform-origin: 0 0;
+}
+.bat-swing-six {
+  animation: bat-six .75s cubic-bezier(.2, .85, .3, 1) both;
+}
+.bat-swing-four {
+  animation: bat-four .7s cubic-bezier(.2, .85, .3, 1) both;
+}
+.bat-swing-nudge {
+  animation: bat-nudge .55s ease-out both;
+}
+.bat-swing-defend {
+  animation: bat-defend .6s ease-out both;
+}
+.impact-burst {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: impact-pop .4s .31s ease-out both;
+}
+.shot-trail-six {
+  stroke-dasharray: 1;
+  animation: draw .95s .33s cubic-bezier(.15, .65, .25, 1) both;
+}
+.shot-fly-six {
+  offset-rotate: 0deg;
+  animation: fly-show .95s .33s cubic-bezier(.15, .65, .25, 1) both;
+}
+.shot-trail-four {
+  stroke-dasharray: 1;
+  animation: draw .72s .33s cubic-bezier(.1, .7, .25, 1) both;
+}
+.shot-fly-four {
+  offset-rotate: 0deg;
+  animation: fly-show .72s .33s cubic-bezier(.1, .7, .25, 1) both;
+}
+.shot-trail-nudge {
+  stroke-dasharray: 1;
+  animation: draw .5s .28s ease-out both;
+}
+.shot-fly-nudge {
+  offset-rotate: 0deg;
+  animation: fly-show .5s .28s ease-out both;
+}
+.boundary-flash {
+  animation: rope-flash .65s .92s ease-out both;
+}
+.stands-cheer {
+  animation: rope-flash .75s 1.05s ease-out both;
+}
+
+.runner-a-1 { animation: run-a-1 1.05s .28s ease-in-out both }
+.runner-b-1 { animation: run-b-1 1.05s .28s ease-in-out both }
+.runner-a-2 { animation: run-a-2 1.3s .24s ease-in-out both }
+.runner-b-2 { animation: run-b-2 1.3s .24s ease-in-out both }
+.runner-a-3 { animation: run-a-3 1.45s .22s ease-in-out both }
+.runner-b-3 { animation: run-b-3 1.45s .22s ease-in-out both }
+.runner-leg-f { animation: stride-f .17s ease-in-out .25s 7 alternate }
+.runner-leg-b { animation: stride-b .17s ease-in-out .25s 7 alternate }
+
+.stump-l { animation: stump-scatter-l .45s .35s ease-out forwards }
+.stump-m { animation: stump-scatter-m .45s .35s ease-out forwards }
+.stump-r { animation: stump-scatter-r .45s .35s ease-out forwards }
+.bails-spin { animation: bails-pop .7s .35s ease-out forwards }
+
+@keyframes draw {
+  from { stroke-dashoffset: 1 }
+  to { stroke-dashoffset: 0 }
+}
+@keyframes draw-fade {
+  0% { stroke-dashoffset: 1; opacity: 0.75 }
+  75% { stroke-dashoffset: 0; opacity: 0.45 }
+  100% { stroke-dashoffset: 0; opacity: 0 }
+}
+@keyframes pitch-in {
+  0% { offset-distance: 0%; opacity: 0 }
+  12% { opacity: 1 }
+  94% { offset-distance: 100%; opacity: 1 }
+  100% { offset-distance: 100%; opacity: 0 }
+}
+@keyframes fly {
+  from { offset-distance: 0% }
+  to { offset-distance: 100% }
+}
+@keyframes fly-show {
+  0% { offset-distance: 0%; opacity: 0 }
+  5% { opacity: 1 }
+  100% { offset-distance: 100%; opacity: 1 }
+}
+@keyframes bat-six {
+  0% { transform: rotate(52deg) }
+  40% { transform: rotate(58deg) }
+  54% { transform: rotate(-10deg) }
+  100% { transform: rotate(-132deg) }
+}
+@keyframes bat-four {
+  0% { transform: rotate(48deg) }
+  40% { transform: rotate(54deg) }
+  55% { transform: rotate(-12deg) }
+  100% { transform: rotate(-86deg) }
+}
+@keyframes bat-nudge {
+  0% { transform: rotate(35deg) }
+  45% { transform: rotate(40deg) }
+  65% { transform: rotate(-38deg) }
+  100% { transform: rotate(-28deg) }
+}
+@keyframes bat-defend {
+  0% { transform: rotate(32deg) }
+  45% { transform: rotate(36deg) }
+  70% { transform: rotate(-6deg) }
+  100% { transform: rotate(4deg) }
+}
+@keyframes impact-pop {
+  0% { transform: scale(.2); opacity: 0 }
+  25% { transform: scale(1.15); opacity: 1 }
+  100% { transform: scale(2.1); opacity: 0 }
+}
+@keyframes rope-flash {
+  0% { opacity: .25; filter: drop-shadow(0 0 0 currentColor) }
+  45% { opacity: 1; filter: drop-shadow(0 0 8px currentColor) }
+  100% { opacity: .85; filter: drop-shadow(0 0 2px currentColor) }
+}
+@keyframes run-a-1 {
+  from { transform: translateX(84px) }
+  to { transform: translateX(276px) }
+}
+@keyframes run-b-1 {
+  from { transform: translateX(276px) }
+  to { transform: translateX(84px) }
+}
+@keyframes run-a-2 {
+  0% { transform: translateX(84px) }
+  50% { transform: translateX(276px) }
+  100% { transform: translateX(84px) }
+}
+@keyframes run-b-2 {
+  0% { transform: translateX(276px) }
+  50% { transform: translateX(84px) }
+  100% { transform: translateX(276px) }
+}
+@keyframes run-a-3 {
+  0% { transform: translateX(84px) }
+  33% { transform: translateX(276px) }
+  66% { transform: translateX(84px) }
+  100% { transform: translateX(276px) }
+}
+@keyframes run-b-3 {
+  0% { transform: translateX(276px) }
+  33% { transform: translateX(84px) }
+  66% { transform: translateX(276px) }
+  100% { transform: translateX(84px) }
+}
+@keyframes stride-f {
+  from { transform: rotate(-28deg) }
+  to { transform: rotate(28deg) }
+}
+@keyframes stride-b {
+  from { transform: rotate(28deg) }
+  to { transform: rotate(-28deg) }
+}
+@keyframes stump-scatter-l {
+  to { transform: translate(-5px, -2px) rotate(-32deg) }
+}
+@keyframes stump-scatter-m {
+  to { transform: translate(-2px, -3px) rotate(-14deg) }
+}
+@keyframes stump-scatter-r {
+  to { transform: translate(3px, 1px) rotate(26deg) }
+}
+@keyframes bails-pop {
+  0% { transform: translate(0, 0) rotate(0deg); opacity: 1 }
+  65% { transform: translate(-12px, -36px) rotate(-145deg); opacity: 1 }
+  100% { transform: translate(-18px, -42px) rotate(-190deg); opacity: 0 }
+}
