@@ -1,5 +1,9 @@
 {
+  "title": "Krikbuzz Live",
   "description": "Follow live cricket scores, commentary, scorecards, analytics, and predictions, while fans connect through match chat and AI-powered insights.",
+  "icons": {
+    "icon": "/favicon.png?v=2"
+  },
   "robots": {
     "index": false
   },
