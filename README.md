@@ -2,13 +2,15 @@
 
 A real-time cricket match centre with live scores, predictions, fan chat and AI features. Built solo for India AI Open, Round 2 (Full Stack Developer, Build).
 
-**Live link:** _add after deploying_
+**Live App (Vercel):** https://krikbuzzlivebc.vercel.app  
+**Live API & WebSocket (Render):** https://krikbuzzlive-bntu.onrender.com (`/api/health`)  
+**Repository:** https://github.com/charankumarReddyB/KrikbuzzLive
 
 ## Status
 
 | Feature | State |
 |---|---|
-| Signup, login, fan and admin roles | Built & verified |
+| Signup, login, Google OAuth, fan and admin roles | Built & verified |
 | Looping demo simulator, scoreboard, WebSocket replay | Built & verified |
 | Over predictions and leaderboard | Built & verified |
 | Fan chat, rate limit, AI moderation | Built & verified |
@@ -105,7 +107,7 @@ Verify every route in `REQUIREMENTS.md` against your deployed URL(s):
 node scripts/verify-live.mjs https://your-service.onrender.com
 
 # Split Vercel + Render mode:
-node scripts/verify-live.mjs https://your-api.onrender.com --frontend=https://your-app.vercel.app
+node scripts/verify-live.mjs https://krikbuzzlive-bntu.onrender.com --frontend=https://krikbuzzlivebc.vercel.app
 ```
 
 ## API
@@ -114,6 +116,7 @@ node scripts/verify-live.mjs https://your-api.onrender.com --frontend=https://yo
 |---|---|
 | `GET /api/health` | Health check (`{"status":"ok"}`) |
 | `POST /api/auth/signup`, `/api/auth/login` | Accounts & server-verified roles |
+| `POST /api/auth/google/start`, `/api/auth/google/exchange` | Google OAuth PKCE sign-in |
 | `GET /api/matches` | Matches & external feed metadata |
 | `GET /api/matches/:id/balls?since=<seq>` | Balls after `seq` |
 | `GET /api/matches/:id/summary` | Latest grounded innings summary |
