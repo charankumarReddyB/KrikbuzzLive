@@ -151,7 +151,9 @@ async function runNoSinceBurst(label) {
     `[${label}] Expected >=${LIVE_ROUNDS} live balls across 50 no-since clients; got ${completedLiveSeqs.length}`,
   )
 
-  const catchupDurations = clients.map((c) => (c.firstBallAt ?? Date.now()) - startedAt)
+  const catchupTotalMs = clients.map((c) => (c.firstBallAt ?? Date.now()) - startedAt)
+  const catchupAfterOpenMs = clients.map((c) => (c.firstBallAt ?? Date.now()) - c.openedAt)
+  const connectMs = clients.map((c) => c.openedAt - startedAt)
   const spreads = []
   const delayVsCreated = []
   let lateOver1sSpread = 0
@@ -194,7 +196,9 @@ async function runNoSinceBurst(label) {
       expectedMinLatest,
       maxInitialBallsBeforeLiveWindow: maxPreLiveBalls,
       initialSeqRange: [Math.min(...initialSeqs), Math.max(...initialSeqs)],
-      catchupMs: summarize(catchupDurations),
+      wsConnectMs: summarize(connectMs),
+      catchupAfterOpenMs: summarize(catchupAfterOpenMs),
+      catchupTotalMs: summarize(catchupTotalMs),
       liveBallsMeasured: completedLiveSeqs,
       liveSpreadMs: summarize(spreads),
       liveVsCreatedAtMs: summarize(delayVsCreated),
@@ -210,14 +214,14 @@ async function runNoSinceBurst(label) {
 async function runSinceZeroBurst(label, externalCanary) {
   const demoBefore = await fetchLatestMatchInfo()
   const targetCatchupSeq = Math.max(1, demoBefore.latestSeq ?? 1)
-  const canaryArrivals = new Map() // seq -> first receivedAt on already-live canary
+  const canaryArrivals = new Map() // seq -> { receivedAt, createdAt }
 
   const onCanaryMsg = (raw) => {
     try {
       const msg = JSON.parse(String(raw))
       if (msg.type !== 'ball' || typeof msg.seq !== 'number') return
       if (!canaryArrivals.has(msg.seq)) {
-        canaryArrivals.set(msg.seq, Date.now())
+        canaryArrivals.set(msg.seq, { receivedAt: Date.now(), createdAt: Date.parse(msg.createdAt) })
       }
     } catch {
       /* ignore */
@@ -316,7 +320,9 @@ async function runSinceZeroBurst(label, externalCanary) {
     `[${label}] Expected >=${LIVE_ROUNDS} post-catchup live balls across 50 since=0 clients; got ${completedLiveSeqs.length}`,
   )
 
-  const catchupDurations = clients.map((c) => (c.catchupAt ?? Date.now()) - startedAt)
+  const catchupTotalMs = clients.map((c) => (c.catchupAt ?? Date.now()) - startedAt)
+  const catchupAfterOpenMs = clients.map((c) => (c.catchupAt ?? Date.now()) - c.openedAt)
+  const connectMs = clients.map((c) => c.openedAt - startedAt)
 
   // Measure:
   // A) Live balls emitted DURING catchup (seq > targetCatchupSeq && <= maxTipAtCatchup) vs canary
@@ -324,12 +330,16 @@ async function runSinceZeroBurst(label, externalCanary) {
     .filter((seq) => seq > targetCatchupSeq && seq <= maxTipAtCatchup)
     .sort((a, b) => a - b)
   const duringCatchupDelaysVsCanary = []
+  const canaryDuringCatchupVsCreated = []
   let duringCatchupOver1s = 0
   for (const seq of duringCatchupSeqs) {
-    const canaryT = canaryArrivals.get(seq)
+    const canary = canaryArrivals.get(seq)
+    if (canary && Number.isFinite(canary.createdAt)) {
+      canaryDuringCatchupVsCreated.push(canary.receivedAt - canary.createdAt)
+    }
     const arrivals = arrivalsBySeq.get(seq) ?? []
     for (const a of arrivals) {
-      const delta = a.receivedAt - canaryT
+      const delta = a.receivedAt - canary.receivedAt
       duringCatchupDelaysVsCanary.push(delta)
       if (delta > 1000) duringCatchupOver1s += 1
     }
@@ -347,10 +357,10 @@ async function runSinceZeroBurst(label, externalCanary) {
     const spread = times[times.length - 1] - times[0]
     postSpread.push(spread)
     if (spread > 1000) postOver1sSpread += 1
-    const canaryT = canaryArrivals.get(seq)
+    const canary = canaryArrivals.get(seq)
     for (const a of arrivals) {
-      if (typeof canaryT === 'number') {
-        const d = a.receivedAt - canaryT
+      if (canary && typeof canary.receivedAt === 'number') {
+        const d = a.receivedAt - canary.receivedAt
         postVsCanary.push(d)
         if (d > 1000) postOver1sVsCanary += 1
       }
@@ -368,6 +378,23 @@ async function runSinceZeroBurst(label, externalCanary) {
     c.ws.close()
   }
 
+  // Cross-check against persisted DB balls to verify 0 missed DB balls across all 50 clients.
+  const dbRes = await fetch(`${backendBase}/api/matches/demo/balls?since=0`, {
+    headers: { Origin: originHeader },
+  })
+  assert.equal(dbRes.status, 200, 'Failed to fetch DB balls for completeness check')
+  const dbJson = await dbRes.json()
+  const dbSeqsUpToTarget = (dbJson.balls ?? [])
+    .map((b) => b.seq)
+    .filter((s) => typeof s === 'number' && s <= targetCatchupSeq)
+  let missingFromDbTotal = 0
+  for (const c of clients) {
+    const set = new Set(c.seqs)
+    for (const s of dbSeqsUpToTarget) {
+      if (!set.has(s)) missingFromDbTotal += 1
+    }
+  }
+
   const duplicates = clients.reduce((s, c) => s + c.duplicates, 0)
   const outOfOrder = clients.reduce((s, c) => s + c.outOfOrder, 0)
   const gaps = clients.reduce((s, c) => s + c.gaps, 0)
@@ -379,10 +406,15 @@ async function runSinceZeroBurst(label, externalCanary) {
     label,
     clients: CLIENT_COUNT,
     targetCatchupSeq,
+    dbExpectedCountUpToTarget: dbSeqsUpToTarget.length,
+    missingFromDbTotal,
     firstSeqRange: [Math.min(...firstSeqs), Math.max(...firstSeqs)],
     minBallsReceivedPerClient: minReceivedCount,
-    catchupMs: summarize(catchupDurations),
+    wsConnectMs: summarize(connectMs),
+    catchupAfterOpenMs: summarize(catchupAfterOpenMs),
+    catchupTotalMs: summarize(catchupTotalMs),
     duringCatchupLiveSeqs: duringCatchupSeqs,
+    canaryDuringCatchupVsCreatedMs: summarize(canaryDuringCatchupVsCreated),
     duringCatchupVsCanaryMs: summarize(duringCatchupDelaysVsCanary),
     duringCatchupOver1sArrivals: duringCatchupOver1s,
     postCatchupLiveSeqs: completedLiveSeqs,
