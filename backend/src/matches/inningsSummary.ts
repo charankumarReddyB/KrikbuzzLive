@@ -1,3 +1,4 @@
+import crypto from 'node:crypto'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import type { SupabaseConfig } from '../supabase.js'
 import {
@@ -41,6 +42,32 @@ function isMissingSummaryTableError(error: { code?: string; message?: string } |
     error.code === '42P01' ||
     /schema cache|innings_summaries.*does not exist/i.test(error.message ?? '')
   )
+}
+
+export function buildInningsScriptHash(
+  matchId: string,
+  innings: number,
+  balls: readonly StoredBall[],
+): string {
+  const canonical = balls.map((b) =>
+    [
+      b.over,
+      b.ball,
+      b.batter,
+      b.bowler,
+      b.runs,
+      b.extras,
+      b.extraType ?? 'legal',
+      b.isWicket ? 'W' : 'ok',
+      b.dismissal ?? '',
+    ].join('|'),
+  )
+  const digest = crypto
+    .createHash('sha256')
+    .update(`${matchId}|i${innings}|${canonical.join('\n')}`)
+    .digest('hex')
+    .slice(0, 24)
+  return `script:${digest}`
 }
 
 export function createSupabaseSummaryStore(config: SupabaseConfig): InningsSummaryStore {
@@ -104,6 +131,78 @@ export function createSupabaseSummaryStore(config: SupabaseConfig): InningsSumma
       return data ? mapRow(data) : null
     },
 
+    async getByScriptHash(scriptHash: string, innings: number): Promise<InningsSummary | null> {
+      const { data, error } = await adminClient
+        .from('innings_summaries')
+        .select('*')
+        .eq('match_id', scriptHash)
+        .eq('cycle', 0)
+        .eq('innings', innings)
+        .maybeSingle<SummaryRow>()
+
+      if (error) {
+        if (isMissingSummaryTableError(error)) {
+          warnMissingOnce()
+          return fallbackStore.getByScriptHash!(scriptHash, innings)
+        }
+        console.error('Failed to read script-hash innings summary:', error.message)
+        throw new AppError(500, 'Failed to read innings summary cache.')
+      }
+
+      return data ? mapRow(data) : null
+    },
+
+    async saveForScriptHash(
+      scriptHash: string,
+      entry: Omit<InningsSummary, 'createdAt'>,
+    ): Promise<InningsSummary> {
+      const { data, error } = await adminClient
+        .from('innings_summaries')
+        .upsert(
+          {
+            match_id: scriptHash,
+            cycle: 0,
+            innings: entry.innings,
+            highlights: entry.highlights,
+            source: entry.source,
+          },
+          { onConflict: 'match_id,cycle,innings' },
+        )
+        .select('*')
+        .single<SummaryRow>()
+
+      if (error || !data) {
+        if (isMissingSummaryTableError(error)) {
+          warnMissingOnce()
+          return fallbackStore.saveForScriptHash!(scriptHash, entry)
+        }
+        console.error('Failed to save script-hash innings summary:', error?.message ?? 'no data')
+        throw new AppError(500, 'Failed to save innings summary cache.')
+      }
+
+      return mapRow(data)
+    },
+
+    async countAiToday(sinceIso: string): Promise<number> {
+      const { count, error } = await adminClient
+        .from('innings_summaries')
+        .select('match_id', { count: 'exact', head: true })
+        .like('match_id', 'script:%')
+        .eq('source', 'ai')
+        .gte('created_at', sinceIso)
+
+      if (error) {
+        if (isMissingSummaryTableError(error)) {
+          warnMissingOnce()
+          return fallbackStore.countAiToday!(sinceIso)
+        }
+        console.error('Failed to count daily AI innings summaries:', error.message)
+        return 0
+      }
+
+      return count ?? 0
+    },
+
     async save(entry: Omit<InningsSummary, 'createdAt'>): Promise<InningsSummary> {
       const { data, error } = await adminClient
         .from('innings_summaries')
@@ -150,6 +249,29 @@ export function createInMemorySummaryStore(seed: InningsSummary[] = []): Innings
         .filter((s) => s.matchId === matchId)
         .sort((a, b) => b.cycle - a.cycle || b.innings - a.innings)
       return entries[0] ?? null
+    },
+
+    async getByScriptHash(scriptHash: string, innings: number): Promise<InningsSummary | null> {
+      return map.get(`${scriptHash}:0:${innings}`) ?? null
+    },
+
+    async saveForScriptHash(
+      scriptHash: string,
+      entry: Omit<InningsSummary, 'createdAt'>,
+    ): Promise<InningsSummary> {
+      const stored: InningsSummary = { ...entry, matchId: scriptHash, cycle: 0, createdAt: new Date().toISOString() }
+      map.set(`${scriptHash}:0:${entry.innings}`, stored)
+      return stored
+    },
+
+    async countAiToday(sinceIso: string): Promise<number> {
+      let total = 0
+      for (const item of map.values()) {
+        if (item.matchId.startsWith('script:') && item.source === 'ai' && item.createdAt >= sinceIso) {
+          total += 1
+        }
+      }
+      return total
     },
 
     async save(entry: Omit<InningsSummary, 'createdAt'>): Promise<InningsSummary> {
@@ -256,8 +378,10 @@ export function createInningsSummaryWorker({
   geminiApiKey,
   groqModel = 'openai/gpt-oss-20b',
   geminiModel = 'gemini-3.5-flash-lite',
+  dailyCap = 10,
   timeoutMs = 5000,
   fetchFn = fetch,
+  now = () => Date.now(),
   onSummary,
 }: {
   ballStore: BallStore
@@ -266,11 +390,33 @@ export function createInningsSummaryWorker({
   geminiApiKey?: string
   groqModel?: string
   geminiModel?: string
+  dailyCap?: number
   timeoutMs?: number
   fetchFn?: typeof fetch
+  now?: () => number
   onSummary?: (matchId: string, summary: InningsSummary) => void
 }): InningsSummaryWorker {
   const inFlight = new Map<string, Promise<InningsSummary | null>>()
+  const scriptCache = new Map<string, InningsSummary>()
+  let capDayUtc = new Date(now()).toISOString().slice(0, 10)
+  let aiCallsToday = 0
+  let initializedCap = false
+
+  async function syncDailyCap(): Promise<void> {
+    const today = new Date(now()).toISOString().slice(0, 10)
+    if (today !== capDayUtc) {
+      capDayUtc = today
+      aiCallsToday = 0
+      initializedCap = false
+    }
+    if (!initializedCap) {
+      initializedCap = true
+      if (summaryStore.countAiToday) {
+        const persisted = await summaryStore.countAiToday(`${capDayUtc}T00:00:00.000Z`)
+        aiCallsToday = Math.max(aiCallsToday, persisted)
+      }
+    }
+  }
 
   function parseValidHighlights(rawContent: string, sb: ScoreboardSnapshot): [string, string, string] | null {
     const parsed = JSON.parse(rawContent.trim()) as { highlights?: unknown }
@@ -381,13 +527,57 @@ export function createInningsSummaryWorker({
       const sb = calculateScoreboard(balls)
       if (!isInningsComplete(sb)) return null
 
-      const aiHighlights = await requestAiHighlights(sb)
+      // Reuse cached AI summary for identical repeating innings script across cycles and restarts.
+      const scriptHash = buildInningsScriptHash(matchId, innings, balls)
+      const cacheKey = `${scriptHash}:${innings}`
+      let cached = scriptCache.get(cacheKey) ?? null
+      if (!cached && summaryStore.getByScriptHash) {
+        cached = await summaryStore.getByScriptHash(scriptHash, innings)
+        if (cached) {
+          scriptCache.set(cacheKey, cached)
+        }
+      }
+
+      if (cached) {
+        const reused = await summaryStore.save({
+          matchId,
+          cycle,
+          innings,
+          highlights: cached.highlights,
+          source: cached.source,
+        })
+        onSummary?.(matchId, reused)
+        return reused
+      }
+
+      await syncDailyCap()
+      const underCap = aiCallsToday < dailyCap
+      let aiHighlights: [string, string, string] | null = null
+      if (underCap && (groqApiKey || geminiApiKey)) {
+        aiCallsToday += 1
+        aiHighlights = await requestAiHighlights(sb)
+      }
+
+      const highlights = aiHighlights ?? buildGroundedHighlights(sb)
+      const source: 'ai' | 'template' = aiHighlights ? 'ai' : 'template'
+
+      if (aiHighlights && summaryStore.saveForScriptHash) {
+        const canonical = await summaryStore.saveForScriptHash(scriptHash, {
+          matchId: scriptHash,
+          cycle: 0,
+          innings,
+          highlights,
+          source,
+        })
+        scriptCache.set(cacheKey, canonical)
+      }
+
       const saved = await summaryStore.save({
         matchId,
         cycle,
         innings,
-        highlights: aiHighlights ?? buildGroundedHighlights(sb),
-        source: aiHighlights ? 'ai' : 'template',
+        highlights,
+        source,
       })
       onSummary?.(matchId, saved)
       return saved

@@ -7,7 +7,22 @@ import { KNOWN_MATCH_IDS } from './matches/scoreboard.js'
 import { DEMO_MATCH_ID } from './matches/script.js'
 import type { CommentaryPayload } from './matches/commentary.js'
 import { validateRequestOrigin } from './origins.js'
-import type { BallEvent, BallStore, ChatMessage, ExternalFeedMeta, InningsSummary, MatchSummary } from './types.js'
+import type {
+  BallEvent,
+  BallStore,
+  ChatMessage,
+  ExternalFeedMeta,
+  InningsSummary,
+  MatchSummary,
+  WsBroadcastSample,
+  WsFanoutMetrics,
+} from './types.js'
+
+function pickPercentile(sorted: readonly number[], p: number): number {
+  if (sorted.length === 0) return 0
+  const idx = Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1)
+  return Number(sorted[Math.max(0, idx)].toFixed(3))
+}
 
 interface WsClient {
   ws: WebSocket
@@ -32,6 +47,7 @@ export interface WebSocketHub {
   broadcastCommentary(matchId: string, commentary: CommentaryPayload): void
   broadcastSummary(matchId: string, summary: InningsSummary): void
   broadcastMatches(matches: MatchSummary[], feedMeta?: ExternalFeedMeta): void
+  getFanoutMetrics(): WsFanoutMetrics
   close(): Promise<void>
   clientCount(matchId?: string): number
 }
@@ -52,6 +68,7 @@ export function attachWebSocketServer(
   const wss = new WebSocketServer({
     server,
     path: '/ws',
+    perMessageDeflate: false,
     verifyClient(info, done) {
       const verdict = validateRequestOrigin(info.origin || info.req.headers.origin, allowedOrigins, info.req)
       if (!verdict.allowed) {
@@ -65,6 +82,7 @@ export function attachWebSocketServer(
   const instanceId = crypto.randomUUID()
   const pubsub = options.pubsub
   const pubsubChannel = `${options.channelPrefix ?? 'krikbuzz'}:ws`
+  const recentBroadcasts: WsBroadcastSample[] = []
   let unsubscribePubSub: (() => Promise<void>) | null = null
 
   function removeClient(client: WsClient): void {
@@ -76,11 +94,12 @@ export function attachWebSocketServer(
     }
   }
 
-  function sendBall(client: WsClient, event: BallEvent): void {
-    if (client.ws.readyState !== WebSocket.OPEN) return
-    if (event.seq <= client.lastSentSeq) return
-    client.ws.send(JSON.stringify(event))
+  function sendBall(client: WsClient, event: BallEvent, preSerialized?: string): boolean {
+    if (client.ws.readyState !== WebSocket.OPEN) return false
+    if (event.seq <= client.lastSentSeq) return false
+    client.ws.send(preSerialized ?? JSON.stringify(event))
     client.lastSentSeq = event.seq
+    return true
   }
 
   wss.on('connection', async (ws, req) => {
@@ -156,13 +175,37 @@ export function attachWebSocketServer(
 
   function deliverLocalBall(event: BallEvent): void {
     const group = clientsByMatch.get(event.matchId)
-    if (!group) return
+    if (!group || group.size === 0) return
+
+    const startNs = process.hrtime.bigint()
+    const payload = JSON.stringify(event)
+    const afterSerializeNs = process.hrtime.bigint()
+    const serializeMs = Number((afterSerializeNs - startNs)) / 1e6
+
+    const writeOffsetsMs: number[] = []
     for (const client of group) {
       if (client.ws.readyState !== WebSocket.OPEN) continue
       if (client.state === 'buffering') {
         client.buffer.push(event)
-      } else {
-        sendBall(client, event)
+      } else if (sendBall(client, event, payload)) {
+        writeOffsetsMs.push(Number(process.hrtime.bigint() - startNs) / 1e6)
+      }
+    }
+
+    if (writeOffsetsMs.length > 0) {
+      writeOffsetsMs.sort((a, b) => a - b)
+      const sample: WsBroadcastSample = {
+        seq: event.seq,
+        recipients: writeOffsetsMs.length,
+        serializeMs: Number(serializeMs.toFixed(3)),
+        p50SendMs: pickPercentile(writeOffsetsMs, 50),
+        p95SendMs: pickPercentile(writeOffsetsMs, 95),
+        maxSendMs: Number((writeOffsetsMs[writeOffsetsMs.length - 1] ?? 0).toFixed(3)),
+        measuredAt: new Date().toISOString(),
+      }
+      recentBroadcasts.push(sample)
+      if (recentBroadcasts.length > 20) {
+        recentBroadcasts.shift()
       }
     }
   }
@@ -274,6 +317,13 @@ export function attachWebSocketServer(
         sendToLiveGroup(group, payload)
       }
       publishCrossInstance({ originId: instanceId, kind: 'matches', matches, feedMeta })
+    },
+
+    getFanoutMetrics(): WsFanoutMetrics {
+      return {
+        lastBroadcast: recentBroadcasts.at(-1) ?? null,
+        recentBroadcasts: [...recentBroadcasts],
+      }
     },
 
     async close(): Promise<void> {

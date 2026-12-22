@@ -265,6 +265,74 @@ describe('Competition Compliance: M6 previous over, G1 multi-instance Pub/Sub, G
     const p3 = await validWorker.generateNow(DEMO_MATCH_ID, 2, 2, fullCycle)
     assert.equal(validAiCalls, 1)
     assert.equal(p3?.source, 'ai')
+
+    // Loop to Cycle 3 with identical demo script AND simulate server restart (brand-new worker instance):
+    // must reuse the Supabase/persisted script-hash summary with ZERO repeat AI calls!
+    const cycle3SameScript = await validWorker.generateNow(DEMO_MATCH_ID, 3, 2, fullCycle)
+    assert.equal(validAiCalls, 1)
+    assert.equal(cycle3SameScript?.cycle, 3)
+    assert.equal(cycle3SameScript?.source, 'ai')
+    assert.deepEqual(cycle3SameScript?.highlights, p1.highlights)
+
+    const restartedWorker = createInningsSummaryWorker({
+      ballStore,
+      summaryStore: aiStore,
+      geminiApiKey: 'test-gemini-key',
+      fetchFn: async () => {
+        validAiCalls += 1
+        throw new Error('Should not call AI after restart when script hash is cached')
+      },
+    })
+    const afterRestart = await restartedWorker.generateNow(DEMO_MATCH_ID, 4, 2, fullCycle)
+    assert.equal(validAiCalls, 1)
+    assert.equal(afterRestart?.source, 'ai')
+    assert.deepEqual(afterRestart?.highlights, p1.highlights)
+
+    // Daily AI cap limits total summary AI calls for novel scripts, falling back to template safely
+    let cappedCalls = 0
+    const capStore = createInMemorySummaryStore()
+    const cappedWorker = createInningsSummaryWorker({
+      ballStore,
+      summaryStore: capStore,
+      geminiApiKey: 'cap-key',
+      dailyCap: 1,
+      fetchFn: async () => {
+        cappedCalls += 1
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        highlights: [
+                          `India won by 7 wickets finishing ${sb.runs}/${sb.wickets} in ${sb.overs} overs.`,
+                          `Target ${sb.target} chased cleanly at run rate ${sb.runRate.toFixed(2)}.`,
+                          `India scored ${sb.runs} with ${sb.wickets} wickets down.`,
+                        ],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        )
+      },
+    })
+    const firstUnique = await cappedWorker.generateNow(DEMO_MATCH_ID, 1, 2, fullCycle)
+    assert.equal(firstUnique?.source, 'ai')
+    assert.equal(cappedCalls, 1)
+
+    // Distinct script (last ball changed to 6) -> dailyCap=1 blocks 2nd AI call and falls back to template
+    const modifiedCycle = fullCycle.map((b, i) =>
+      i === fullCycle.length - 1 ? { ...b, runs: 6, ball: '6' } : b,
+    )
+    const secondUnique = await cappedWorker.generateNow(DEMO_MATCH_ID, 2, 2, modifiedCycle)
+    assert.equal(secondUnique?.source, 'template')
+    assert.equal(cappedCalls, 1)
   })
 
   it('M7: built frontend bundle includes responsive viewport, mobile nav, accessibility attributes, and quota/summary UI', () => {

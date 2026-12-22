@@ -26,6 +26,7 @@ import type {
   ChatStore,
   MatchAsker,
   PredictionStore,
+  WsFanoutMetrics,
 } from '../types.js'
 
 const MAX_CHAT_LENGTH = 280
@@ -46,6 +47,7 @@ export interface MatchesRouterOptions {
   onChatMessage?: (matchId: string, message: ChatMessage) => void
   simulator?: MatchSimulator
   simulatorEnabled?: boolean
+  getWsMetrics?: () => WsFanoutMetrics | undefined
 }
 
 export function createMatchesRouter({
@@ -63,6 +65,7 @@ export function createMatchesRouter({
   onChatMessage,
   simulator,
   simulatorEnabled = true,
+  getWsMetrics,
 }: MatchesRouterOptions): Router {
   const router = Router()
   const requireAuth = createRequireAuth(authService)
@@ -80,11 +83,13 @@ export function createMatchesRouter({
       const demoMatch = buildDemoMatchSummary(current.balls, current.lastSeq, current.cycle)
       const commentaryUsage = commentaryWorker ? await commentaryWorker.getUsage() : undefined
       const feedMeta = cricketFeed ? cricketFeed.getMeta() : undefined
+      const wsMetrics = getWsMetrics?.()
       const extraMatches = liveMatches.length > 0 ? liveMatches : STATIC_MATCHES
       res.status(200).json({
         matches: [demoMatch, ...extraMatches],
         ...(commentaryUsage ? { commentaryUsage } : {}),
         ...(feedMeta ? { feedMeta } : {}),
+        ...(wsMetrics && wsMetrics.recentBroadcasts.length > 0 ? { wsMetrics } : {}),
       })
     } catch (error) {
       next(error)

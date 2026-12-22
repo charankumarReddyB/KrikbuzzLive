@@ -17,6 +17,7 @@ export interface AppConfig {
   groqModel: string
   geminiModel: string
   commentaryDailyCap: number
+  summaryDailyCap: number
   cricketApiKey?: string
   cricketApiKeys: string[]
   cricketCacheTtlMs: number
@@ -54,6 +55,12 @@ export function loadConfig(): AppConfig {
     throw new Error(`Invalid COMMENTARY_DAILY_CAP environment variable: ${rawCap}`)
   }
 
+  const rawSummaryCap = process.env.SUMMARY_DAILY_CAP?.trim() || '10'
+  const summaryDailyCap = Number(rawSummaryCap)
+  if (!Number.isInteger(summaryDailyCap) || summaryDailyCap < 0) {
+    throw new Error(`Invalid SUMMARY_DAILY_CAP environment variable: ${rawSummaryCap}`)
+  }
+
   const rawCacheTtl = process.env.CRICKET_CACHE_TTL_MS?.trim() || '180000'
   const cricketCacheTtlMs = Number(rawCacheTtl)
   if (!Number.isInteger(cricketCacheTtlMs) || cricketCacheTtlMs < 1000) {
@@ -89,6 +96,7 @@ export function loadConfig(): AppConfig {
     groqModel: process.env.GROQ_MODEL?.trim() || 'openai/gpt-oss-20b',
     geminiModel: process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite',
     commentaryDailyCap,
+    summaryDailyCap,
     cricketApiKey: cricketApiKeys[0],
     cricketApiKeys,
     cricketCacheTtlMs,

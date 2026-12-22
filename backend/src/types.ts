@@ -316,9 +316,27 @@ export interface InningsSummary {
   createdAt: string
 }
 
+export interface WsBroadcastSample {
+  seq: number
+  recipients: number
+  serializeMs: number
+  p50SendMs: number
+  p95SendMs: number
+  maxSendMs: number
+  measuredAt: string
+}
+
+export interface WsFanoutMetrics {
+  lastBroadcast: WsBroadcastSample | null
+  recentBroadcasts: WsBroadcastSample[]
+}
+
 export interface InningsSummaryStore {
   getByCycleInnings(matchId: string, cycle: number, innings: number): Promise<InningsSummary | null>
   getLatest(matchId: string): Promise<InningsSummary | null>
+  getByScriptHash?(scriptHash: string, innings: number): Promise<InningsSummary | null>
+  saveForScriptHash?(scriptHash: string, entry: Omit<InningsSummary, 'createdAt'>): Promise<InningsSummary>
+  countAiToday?(sinceIso: string): Promise<number>
   save(entry: Omit<InningsSummary, 'createdAt'>): Promise<InningsSummary>
 }
 

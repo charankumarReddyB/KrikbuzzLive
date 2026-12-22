@@ -24,6 +24,7 @@ import {
   type ChatStore,
   type MatchAsker,
   type PredictionStore,
+  type WsFanoutMetrics,
 } from './types.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -46,6 +47,7 @@ export interface CreateAppOptions {
   simulatorEnabled?: boolean
   frontendDistPath?: string
   allowedOrigins?: string[]
+  getWsMetrics?: () => WsFanoutMetrics | undefined
 }
 
 export function createApp({
@@ -65,6 +67,7 @@ export function createApp({
   simulatorEnabled = true,
   frontendDistPath = DEFAULT_FRONTEND_DIST,
   allowedOrigins = [],
+  getWsMetrics,
 }: CreateAppOptions): Express {
   const app = express()
 
@@ -116,6 +119,7 @@ export function createApp({
       onChatMessage,
       simulator,
       simulatorEnabled,
+      getWsMetrics,
     }),
   )
 

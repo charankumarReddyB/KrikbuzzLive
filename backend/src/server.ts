@@ -76,6 +76,7 @@ const summaryWorker = createInningsSummaryWorker({
   geminiApiKey: config.geminiApiKey,
   groqModel: config.groqModel,
   geminiModel: config.geminiModel,
+  dailyCap: config.summaryDailyCap,
   onSummary(matchId, summary) {
     wsHub?.broadcastSummary(matchId, summary)
   },
@@ -136,6 +137,7 @@ const app = createApp({
   simulator,
   simulatorEnabled: config.simulatorEnabled,
   allowedOrigins: config.frontendOrigins,
+  getWsMetrics: () => wsHub?.getFanoutMetrics(),
 })
 const server = http.createServer(app)
 

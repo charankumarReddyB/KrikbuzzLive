@@ -27,7 +27,7 @@ const originHeader = rawFrontend ? new URL(rawFrontend).origin : backendUrl.orig
 
 const CLIENT_COUNT = 50
 const RECONNECT_COUNT = 10
-const LIVE_ROUNDS_TARGET = 3
+const LIVE_ROUNDS_TARGET = 4
 
 function percentile(sorted, p) {
   if (sorted.length === 0) return 0
@@ -54,6 +54,7 @@ async function main() {
       return new Promise((resolve, reject) => {
         const ws = new WebSocket(`${wsUrl}?matchId=demo&since=${startSince}`, {
           headers: { Origin: originHeader },
+          perMessageDeflate: false,
         })
         const state = {
           idx,
@@ -115,12 +116,14 @@ async function main() {
   )
 
   const spreads = []
+  const perSeqSpreads = []
   const endToEndClockDeltas = []
   for (const seq of completedSeqs) {
     const arrivals = arrivalsBySeq.get(seq)
     const times = arrivals.map((a) => a.receivedAtMs).sort((a, b) => a - b)
     const spreadMs = times[times.length - 1] - times[0]
     spreads.push(spreadMs)
+    perSeqSpreads.push({ seq, spreadMs })
     for (const a of arrivals) {
       if (Number.isFinite(a.createdAtMs)) {
         endToEndClockDeltas.push(a.receivedAtMs - a.createdAtMs)
@@ -168,6 +171,7 @@ async function main() {
       return new Promise((resolve, reject) => {
         const ws = new WebSocket(`${wsUrl}?matchId=demo&since=${c.lastSeq}`, {
           headers: { Origin: originHeader },
+          perMessageDeflate: false,
         })
         const replayed = []
         let dup = 0
@@ -216,6 +220,24 @@ async function main() {
     }
   }
 
+  // Query GET /api/matches on the backend to inspect Render's server-side fan-out metrics for those exact seqs
+  let serverSamples = []
+  try {
+    const metaRes = await fetch(`${backendBase}/api/matches`, { headers: { Origin: originHeader } })
+    if (metaRes.ok) {
+      const metaJson = await metaRes.json()
+      const recent = metaJson?.wsMetrics?.recentBroadcasts ?? []
+      serverSamples = recent.filter((s) => expectedSet.has(s.seq))
+    }
+  } catch {
+    /* Non-fatal if metrics unavailable */
+  }
+
+  const srvP50 = serverSamples.map((s) => s.p50SendMs).sort((a, b) => a - b)
+  const srvP95 = serverSamples.map((s) => s.p95SendMs).sort((a, b) => a - b)
+  const srvMax = serverSamples.map((s) => s.maxSendMs).sort((a, b) => a - b)
+  const srvSerialize = serverSamples.map((s) => s.serializeMs).sort((a, b) => a - b)
+
   const summary = {
     targetWsUrl: wsUrl,
     origin: originHeader,
@@ -223,11 +245,22 @@ async function main() {
     connectDurationMs,
     liveSeqsVerified: completedSeqs,
     maxDeliveredSeq,
-    fanOutSpreadMs: {
+    serverSendSpreadMs: serverSamples.length
+      ? {
+          samplesMatched: serverSamples.length,
+          serializeOnceMaxMs: srvSerialize.at(-1) ?? 0,
+          p50: percentile(srvP50, 50),
+          p95: percentile(srvP95, 95),
+          max: srvMax.at(-1) ?? 0,
+          perSeq: serverSamples,
+        }
+      : null,
+    clientArrivalSpreadMs: {
       min: spreads[0] ?? 0,
       p50: percentile(spreads, 50),
       p95: percentile(spreads, 95),
       max: spreads.at(-1) ?? 0,
+      perSeq: perSeqSpreads,
     },
     wallTimeFromCreatedAtMs: {
       min: endToEndClockDeltas[0] ?? null,
