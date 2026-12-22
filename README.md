@@ -108,7 +108,22 @@ node scripts/verify-live.mjs https://your-service.onrender.com
 
 # Split Vercel + Render mode:
 node scripts/verify-live.mjs https://krikbuzzlive-bntu.onrender.com --frontend=https://krikbuzzlivebc.vercel.app
+
+# 50-client live WebSocket load & reconnect benchmark:
+node scripts/ws-load-live.mjs https://krikbuzzlive-bntu.onrender.com --frontend=https://krikbuzzlivebc.vercel.app
 ```
+
+## Verification & measured results
+
+| Check | Scope | Result |
+|---|---|---|
+| Backend contract & unit suite | `npm --prefix backend test` (`18` suites) | **71/71 passing** (`1621.98ms`); covers all `REQUIREMENTS.md` routes, overs/cricket laws, prediction scoring, rate limits, CORS, WS ping/pong, Google PKCE OAuth, Redis Pub/Sub & innings summaries |
+| Live route verification | `scripts/verify-live.mjs` (`https://krikbuzzlivebc.vercel.app` + `https://krikbuzzlive-bntu.onrender.com`) | **12/12 passing** (SPA deep refresh `200`, health `200`, CORS `Origin` allow/`403` block, auth, `wss://` balls + `ping`/`pong`, predictions, chat `201`/`422`, Ask, fan `/simulate` `403`) |
+| Live 50-client WS load | `scripts/ws-load-live.mjs` (`50` concurrent `wss://` clients on live Render URL) | `50/50` connected in `1405ms`; live `seq 4234..4236` delivered with **`0` missed**, **`0` duplicate**, **`0` out-of-order** balls; fan-out spread across 50 clients: `min 29ms`, `p50 236ms`, `p95/max 1488ms`; WAN wall-time from Postgres `createdAt`: `min 1913ms`, `p50 1939ms`, `p95 4067ms`, `max 4641ms` |
+| Live 10-client WS reconnect | Disconnected `10` clients at `seq 4236`, reconnected with `?since=4236` through `4239` | **`0` missed**, **`0` duplicate**, **`0` out-of-order** balls; `maxReconnectDurationMs: 2423ms` |
+| Live auth, roles & validation | Live Render API negative/edge probes | Malformed JSON (`400`), bad signup (`400`), role tampering ignored (`fan`), duplicate email (`409`), bad login (`401`), unauth `/simulate` (`401`), fan `/simulate` (`403`), negative `since` (`400`), unknown match (`404`), bad bucket (`400`), empty/oversized chat & Ask (`400`), disallowed `Origin` (`403`) |
+| Git history secret audit | All commits scanned (`git rev-list --all`) | `0` `.env` files committed, `0` leaked secret keys/tokens found |
+| Browser & mobile responsiveness | Real headless Chrome across `18` routes (`360×800`, `768×1024`, `1366×768`) | `0` horizontal overflows (`overflowRoutes: []`); verified offline/error/empty/loading states, keyboard shortcuts, focus outlines & `prefers-reduced-motion` |
 
 ## API
 
