@@ -1,6 +1,7 @@
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import dotenv from 'dotenv'
+import { parseAllowedOrigins } from './origins.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 dotenv.config({ path: path.resolve(__dirname, '../.env') })
@@ -17,7 +18,10 @@ export interface AppConfig {
   geminiModel: string
   commentaryDailyCap: number
   cricketApiKey?: string
+  cricketApiKeys: string[]
   cricketCacheTtlMs: number
+  frontendOrigins: string[]
+  redisUrl?: string
 }
 
 function readRequiredEnv(name: string): string {
@@ -49,11 +53,23 @@ export function loadConfig(): AppConfig {
     throw new Error(`Invalid COMMENTARY_DAILY_CAP environment variable: ${rawCap}`)
   }
 
-  const rawCacheTtl = process.env.CRICKET_CACHE_TTL_MS?.trim() || '90000'
+  const rawCacheTtl = process.env.CRICKET_CACHE_TTL_MS?.trim() || '180000'
   const cricketCacheTtlMs = Number(rawCacheTtl)
   if (!Number.isInteger(cricketCacheTtlMs) || cricketCacheTtlMs < 1000) {
     throw new Error(`Invalid CRICKET_CACHE_TTL_MS environment variable: ${rawCacheTtl}`)
   }
+
+  const cricketApiKeys = Array.from(
+    new Set(
+      [
+        process.env.CRICKET_API_KEY,
+        process.env.CRICKET_API_KEY_FALLBACK,
+        ...(process.env.CRICKET_API_KEYS?.split(',') ?? []),
+      ]
+        .map((k) => k?.trim())
+        .filter((k): k is string => Boolean(k)),
+    ),
+  )
 
   return {
     port,
@@ -66,7 +82,10 @@ export function loadConfig(): AppConfig {
     groqModel: process.env.GROQ_MODEL?.trim() || 'openai/gpt-oss-20b',
     geminiModel: process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite',
     commentaryDailyCap,
-    cricketApiKey: process.env.CRICKET_API_KEY?.trim() || undefined,
+    cricketApiKey: cricketApiKeys[0],
+    cricketApiKeys,
     cricketCacheTtlMs,
+    frontendOrigins: parseAllowedOrigins(process.env.FRONTEND_ORIGIN),
+    redisUrl: process.env.REDIS_URL?.trim() || undefined,
   }
 }

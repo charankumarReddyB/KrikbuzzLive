@@ -1,6 +1,6 @@
 const env = (import.meta as ImportMeta & { env: Record<string, string | undefined> }).env
-const base = env.VITE_API_BASE_URL?.replace(/\/$/, '') ?? ''
-const wsBase = env.VITE_WS_URL
+const base = env.VITE_API_BASE_URL?.trim().replace(/\/$/, '') ?? ''
+const wsBase = env.VITE_WS_URL?.trim() ?? ''
 const match = (id: string) => `/api/matches/${encodeURIComponent(id)}`
 
 export type UserRole = 'fan' | 'admin'
@@ -42,7 +42,7 @@ export type ScoreboardSnapshot = {
   runsNeeded: number
   ballsRemaining: number
   partnership: { runs: number; balls: number }
-  extras: { total: number; wides: number; noballs: number }
+  extras: { total: number; wides: number; noballs: number; byes?: number; legbyes?: number }
   striker: string
   nonStriker: string
   currentBowler: string
@@ -100,8 +100,33 @@ export type MatchSummary = {
   latestSeq: number
   currentCycle: number
   source?: 'demo' | 'live-api' | 'static'
+  lastUpdatedAt?: string
   inningsScores?: InningsScoreLine[]
   scoreboard?: ScoreboardSnapshot
+}
+
+export type FeedConnectionState =
+  | 'live'
+  | 'connecting'
+  | 'reconnecting'
+  | 'delayed'
+  | 'completed'
+  | 'error'
+  | 'disabled'
+
+export type ExternalFeedMeta = {
+  provider: string
+  endpoint: string
+  state: FeedConnectionState
+  lastUpdatedAt: string | null
+  cacheTtlMs: number
+  hasLiveMatches: boolean
+  hitsToday?: number
+  hitsLimit?: number
+  rateLimited?: boolean
+  quotaExhausted?: boolean
+  stale?: boolean
+  error?: string
 }
 
 export type CommentaryUsage = {
@@ -112,7 +137,11 @@ export type CommentaryUsage = {
   cachedDeliveries: number
 }
 
-export type MatchesResponse = { matches: MatchSummary[]; commentaryUsage?: CommentaryUsage }
+export type MatchesResponse = {
+  matches: MatchSummary[]
+  commentaryUsage?: CommentaryUsage
+  feedMeta?: ExternalFeedMeta
+}
 export type BallsResponse = { balls: BallEvent[] }
 export type SimulateResponse = { status: string; matchId: string; action: string | null; running?: boolean; message?: string }
 
@@ -173,6 +202,15 @@ export type ChatMessageItem = {
 export type ChatHistoryResponse = { messages: ChatMessageItem[] }
 export type PostChatResponse = { message: ChatMessageItem }
 export type AskResponse = { answer: string }
+export type InningsSummaryItem = {
+  matchId: string
+  cycle: number
+  innings: number
+  highlights: [string, string, string]
+  source: 'ai' | 'template'
+  createdAt: string
+}
+export type SummaryResponse = { summary: InningsSummaryItem | null }
 
 export class ApiError extends Error {
   readonly status: number
@@ -203,16 +241,23 @@ async function request<T>(path: string, data?: unknown, accessToken?: string, si
 }
 
 function buildWebSocketUrl(matchId: string, since: number): URL {
+  let url: URL
   if (wsBase) {
-    const url = new URL(wsBase)
-    url.searchParams.set('matchId', matchId)
-    url.searchParams.set('since', String(since))
-    return url
+    url = new URL(wsBase, window.location.origin)
+    if (url.protocol === 'https:' || (window.location.protocol === 'https:' && url.protocol === 'ws:')) {
+      url.protocol = 'wss:'
+    } else if (url.protocol === 'http:') {
+      url.protocol = 'ws:'
+    }
+    if (!url.pathname || url.pathname === '/') {
+      url.pathname = '/ws'
+    }
+  } else {
+    const origin = base ? new URL(base, window.location.origin) : new URL(window.location.origin)
+    const wsProtocol =
+      origin.protocol === 'https:' || window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+    url = new URL(`${wsProtocol}//${origin.host}/ws`)
   }
-  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-  const origin = base ? new URL(base, window.location.origin) : new URL(window.location.origin)
-  const wsProtocol = origin.protocol === 'https:' ? 'wss:' : protocol
-  const url = new URL(`${wsProtocol}//${origin.host}/ws`)
   url.searchParams.set('matchId', matchId)
   url.searchParams.set('since', String(since))
   return url
@@ -222,7 +267,9 @@ export const api = {
   health: (signal?: AbortSignal) => request<HealthResponse>('/api/health', undefined, undefined, signal),
   signup: (name: string, email: string, password: string) => request<AuthResponse>('/api/auth/signup', { name, email, password }),
   login: (email: string, password: string) => request<AuthResponse>('/api/auth/login', { email, password }),
-  matches: (signal?: AbortSignal) => request<MatchesResponse>('/api/matches', undefined, undefined, signal),
+  matches: (signal?: AbortSignal, refresh = false) =>
+    request<MatchesResponse>(refresh ? '/api/matches?refresh=1' : '/api/matches', undefined, undefined, signal),
+  summary: (id: string, signal?: AbortSignal) => request<SummaryResponse>(`${match(id)}/summary`, undefined, undefined, signal),
   balls: (id: string, since = 0, signal?: AbortSignal) => request<BallsResponse>(`${match(id)}/balls?${new URLSearchParams({ since: String(since) })}`, undefined, undefined, signal),
   prediction: (id: string, innings: number, over: number, bucket: PredictionBucket, token: string) =>
     request<CreatePredictionResponse>(`${match(id)}/predictions`, { innings, over, bucket }, token),

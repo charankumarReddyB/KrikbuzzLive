@@ -1,4 +1,5 @@
 import type { BallEvent, BallStore, StoredBall } from '../types.js'
+import type { ProducerLock } from './producerLock.js'
 import { calculateScoreboard, toBallEvent } from './scoreboard.js'
 import { DEMO_MATCH_ID, DEMO_SCRIPT } from './script.js'
 
@@ -7,6 +8,7 @@ export interface MatchSimulatorOptions {
   matchId?: string
   intervalMs?: number
   deferCommentary?: boolean
+  producerLock?: ProducerLock
   onBall?: (event: BallEvent) => void
   onAfterBall?: (event: BallEvent, cycleBalls: readonly StoredBall[]) => void
 }
@@ -14,9 +16,11 @@ export interface MatchSimulatorOptions {
 export interface MatchSimulator {
   init(): Promise<void>
   step(): Promise<BallEvent>
+  tryStep(): Promise<BallEvent | null>
   start(): void
   stop(): void
   isRunning(): boolean
+  isLeader(): boolean
   isOverStarted(cycle: number, over: number): boolean
 }
 
@@ -25,6 +29,7 @@ export function createMatchSimulator({
   matchId = DEMO_MATCH_ID,
   intervalMs = 2500,
   deferCommentary = false,
+  producerLock,
   onBall,
   onAfterBall,
 }: MatchSimulatorOptions): MatchSimulator {
@@ -33,6 +38,7 @@ export function createMatchSimulator({
   let cycleBalls: StoredBall[] = []
   let initialized = false
   let stepping = false
+  let leader = !producerLock
   let timer: ReturnType<typeof setInterval> | null = null
   let inFlightOver: { cycle: number; over: number } | null = null
 
@@ -55,7 +61,18 @@ export function createMatchSimulator({
     initialized = true
   }
 
-  async function step(): Promise<BallEvent> {
+  async function tryStep(): Promise<BallEvent | null> {
+    if (producerLock) {
+      const held = await producerLock.acquireOrRenew()
+      if (!held) {
+        // Standby instance must reload DB state before ever stepping after leadership handoff.
+        leader = false
+        initialized = false
+        return null
+      }
+      leader = true
+    }
+
     await ensureInitialized()
 
     const template = DEMO_SCRIPT[nextIndex]
@@ -96,12 +113,20 @@ export function createMatchSimulator({
     return event
   }
 
+  async function step(): Promise<BallEvent> {
+    const event = await tryStep()
+    if (!event) {
+      throw new Error('Simulator producer lock is currently held by another instance.')
+    }
+    return event
+  }
+
   function start(): void {
     if (timer) return
     timer = setInterval(() => {
       if (stepping) return
       stepping = true
-      step()
+      tryStep()
         .catch((error) => {
           console.error('Simulator step failed:', error)
         })
@@ -113,9 +138,12 @@ export function createMatchSimulator({
   }
 
   function stop(): void {
-    if (!timer) return
-    clearInterval(timer)
-    timer = null
+    if (timer) {
+      clearInterval(timer)
+      timer = null
+    }
+    void producerLock?.release()
+    leader = false
   }
 
   function isOverStarted(targetCycle: number, over: number): boolean {
@@ -136,9 +164,11 @@ export function createMatchSimulator({
   return {
     init: ensureInitialized,
     step,
+    tryStep,
     start,
     stop,
     isRunning: () => timer !== null,
+    isLeader: () => leader,
     isOverStarted,
   }
 }

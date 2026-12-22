@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { Empty, LoadingSkeleton } from './App'
 import type { BallEvent, ScoreboardSnapshot } from './services'
 
 const look: Record<string, [string, string]> = {
@@ -11,6 +12,8 @@ const look: Record<string, [string, string]> = {
   W: ['WICKET', '#ff5c7a'],
   Wd: ['WIDE', '#f6c85f'],
   Nb: ['NO BALL', '#f6c85f'],
+  B: ['BYE', '#88b8ff'],
+  Lb: ['LEG BYE', '#88b8ff'],
 }
 
 const paths: Record<string, string> = {
@@ -54,38 +57,58 @@ export default function LivePanel({
   cycleBalls,
   scoreboard,
   animatedBall,
+  loading,
+  error,
   onAnimationDone,
 }: {
   cycleBalls: BallEvent[]
   scoreboard: ScoreboardSnapshot | null
   animatedBall: BallEvent | null
+  loading: boolean
+  error: string
   onAnimationDone: () => void
 }) {
   const [previewEvent, setPreviewEvent] = useState<{ ball: string; n: number } | null>(null)
   const [selectedIdx, setSelectedIdx] = useState<number | null>(null)
+
+  if (loading && !scoreboard) {
+    return (
+      <section aria-label="On the pitch" className="rounded-xl border border-line bg-panel">
+        <LoadingSkeleton />
+      </section>
+    )
+  }
+
+  if (error && !scoreboard) {
+    return <Empty title="Pitch panel unavailable">{error}</Empty>
+  }
+
+  if (!scoreboard) {
+    return <Empty title="Waiting for live match data">Pitch figures will appear when deliveries arrive from the server.</Empty>
+  }
 
   const latest = cycleBalls.at(-1)
   const activeOverNumber = latest?.overNumber ?? 0
   const over = cycleBalls.filter((b) => b.overNumber === activeOverNumber)
   const inspected = selectedIdx !== null && over[selectedIdx] ? over[selectedIdx] : latest
 
-  const strikerStat = scoreboard?.batters.find((b) => b.name === scoreboard.striker)
-  const nonStrikerStat = scoreboard?.batters.find((b) => b.name === scoreboard.nonStriker)
-  const bowlerStat = scoreboard?.bowlers.find((b) => b.name === scoreboard.currentBowler)
+  const strikerStat = scoreboard.batters.find((b) => b.name === scoreboard.striker)
+  const nonStrikerStat = scoreboard.batters.find((b) => b.name === scoreboard.nonStriker)
+  const bowlerStat = scoreboard.bowlers.find((b) => b.name === scoreboard.currentBowler)
 
   const players = [
     [
-      `🏏 ${scoreboard?.striker ?? 'Rohit Sharma'}`,
+      scoreboard.striker,
       'Striker',
       strikerStat ? `${strikerStat.runs} (${strikerStat.balls})` : '0 (0)',
     ],
     [
-      `🏏 ${scoreboard?.nonStriker ?? 'Shubman Gill'}`,
+      scoreboard.nonStriker,
       'Non-striker',
       nonStrikerStat ? `${nonStrikerStat.runs} (${nonStrikerStat.balls})` : '0 (0)',
     ],
     [
-      `🎯 ${scoreboard?.currentBowler ?? 'Mitchell Starc'}`,
+      scoreboard.currentBowler,
       'Bowling',
       bowlerStat ? `${bowlerStat.overs}-${bowlerStat.maidens}-${bowlerStat.runs}-${bowlerStat.wickets}` : '0.0-0-0-0',
     ],
@@ -103,10 +126,10 @@ export default function LivePanel({
       <div className="grid gap-2 sm:grid-cols-3">
         {players.map(([name, role, figures]) => (
           <div
-            key={name}
-            className={`rounded-lg border bg-raised p-3 ${role === 'Striker' ? 'border-[#5fe0b7]' : 'border-line'}`}
+            key={`${role}-${name}`}
+            className={`min-w-0 rounded-lg border bg-raised p-3 ${role === 'Striker' ? 'border-[#5fe0b7]' : 'border-line'}`}
           >
-            <p className="font-bold">{name}</p>
+            <p className="truncate font-bold">{name}</p>
             <p className="text-muted">
               <span className={role === 'Striker' ? 'text-accent' : ''}>{role}</span> {figures}
             </p>
@@ -122,6 +145,7 @@ export default function LivePanel({
               <button
                 type="button"
                 key={d.seq}
+                aria-label={`Over ${d.over}, ${d.ball}, ${d.bowler} to ${d.batter}`}
                 aria-pressed={isSelected}
                 onClick={() => setSelectedIdx(i)}
                 className={`size-11 rounded-full border-2 font-bold ${isSelected ? 'border-[#5fe0b7]' : 'border-line'}`}
@@ -136,7 +160,7 @@ export default function LivePanel({
         )}
       </div>
       {inspected && (
-        <p className="mt-2 text-muted">
+        <p className="mt-2 text-muted" aria-live="polite">
           <b className="text-ink">
             {inspected.over} {inspected.bowler} to {inspected.batter}.
           </b>{' '}
@@ -149,6 +173,7 @@ export default function LivePanel({
           <button
             type="button"
             key={b}
+            aria-label={`Preview ${look[b][0].toLowerCase()} animation`}
             onClick={() => setPreviewEvent({ ball: b, n: Date.now() })}
             className="min-h-11 min-w-11 rounded-lg border border-line bg-raised px-3 font-bold"
             style={{ color: look[b][1] }}

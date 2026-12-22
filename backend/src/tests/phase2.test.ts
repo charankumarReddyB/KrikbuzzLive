@@ -97,7 +97,7 @@ describe('Phase 2 scoreboard calculation', () => {
     assert.equal(sb.legalBalls, 8)
     assert.equal(sb.overs, '1.2')
     assert.equal(sb.runRate, 14.25)
-    assert.deepEqual(sb.extras, { total: 1, wides: 1, noballs: 0 })
+    assert.deepEqual(sb.extras, { total: 1, wides: 1, noballs: 0, byes: 0, legbyes: 0 })
   })
 
   it('computes full cycle totals accurately', () => {
@@ -115,10 +115,59 @@ describe('Phase 2 scoreboard calculation', () => {
     assert.equal(sb.legalBalls, 24)
     assert.equal(sb.overs, '4.0')
     assert.equal(sb.runRate, 11.75)
-    assert.deepEqual(sb.extras, { total: 2, wides: 1, noballs: 1 })
+    assert.deepEqual(sb.extras, { total: 2, wides: 1, noballs: 1, byes: 0, legbyes: 0 })
     assert.deepEqual(sb.fallOfWickets, ['11/1', '27/2', '42/3'])
     assert.deepEqual(sb.overTotals, [13, 12, 13, 9])
     assert.equal(sb.statusText, 'India won by 7 wickets')
+  })
+
+  it('enforces cricket laws for wides, no-balls (with boundary), byes, leg-byes, wicket types, and bowler vs team runs', () => {
+    const now = new Date().toISOString()
+    const deliveries: StoredBall[] = [
+      // 1. Wide (+1 team run, +1 bowler run, NOT legal, NOT batter ball faced)
+      { seq: 1, matchId: 'demo', cycle: 1, innings: 2, overNumber: 0, ballInOver: 1, over: '0.1', ball: 'Wd', runs: 0, extras: 1, extraType: 'wide', isLegal: false, isWicket: false, batter: 'Batter A', nonStriker: 'Batter B', bowler: 'Bowler X', dismissal: null, commentary: 'Wide', createdAt: now },
+      // 2. No-ball + 4 runs (+5 team, +4 batter runs, +1 ball faced, +5 bowler, NOT legal)
+      { seq: 2, matchId: 'demo', cycle: 1, innings: 2, overNumber: 0, ballInOver: 1, over: '0.1', ball: 'Nb', runs: 4, extras: 1, extraType: 'noball', isLegal: false, isWicket: false, batter: 'Batter A', nonStriker: 'Batter B', bowler: 'Bowler X', dismissal: null, commentary: 'Nb 4', createdAt: now },
+      // 3. 2 Byes (+2 team, 0 batter runs, +1 legal ball, +1 ball faced, 0 bowler runs)
+      { seq: 3, matchId: 'demo', cycle: 1, innings: 2, overNumber: 0, ballInOver: 1, over: '0.1', ball: 'B', runs: 0, extras: 2, extraType: 'bye', isLegal: true, isWicket: false, batter: 'Batter A', nonStriker: 'Batter B', bowler: 'Bowler X', dismissal: null, commentary: '2 byes', createdAt: now },
+      // 4. 1 Leg-bye (+1 team, 0 batter runs, +1 legal ball, +1 ball faced, 0 bowler runs)
+      { seq: 4, matchId: 'demo', cycle: 1, innings: 2, overNumber: 0, ballInOver: 2, over: '0.2', ball: 'Lb', runs: 0, extras: 1, extraType: 'legbye', isLegal: true, isWicket: false, batter: 'Batter B', nonStriker: 'Batter A', bowler: 'Bowler X', dismissal: null, commentary: '1 lb', createdAt: now },
+      // 5. Run out wicket on legal ball
+      { seq: 5, matchId: 'demo', cycle: 1, innings: 2, overNumber: 0, ballInOver: 3, over: '0.3', ball: 'W', runs: 0, extras: 0, extraType: null, isLegal: true, isWicket: true, batter: 'Batter B', nonStriker: 'Batter A', bowler: 'Bowler X', dismissal: 'run out (Fielder Z)', commentary: 'Run out', createdAt: now },
+      // 6-8. Dot balls by Bowler Y in over 1 + 1 bye (should STILL count Bowler Y's over as a maiden!)
+      ...([1, 2, 3, 4, 5] as const).map((bNum, i) => ({
+        seq: 6 + i, matchId: 'demo', cycle: 1, innings: 2, overNumber: 1, ballInOver: bNum, over: `1.${bNum}`, ball: '0', runs: 0, extras: 0, extraType: null, isLegal: true, isWicket: false, batter: 'Batter A', nonStriker: 'Batter C', bowler: 'Bowler Y', dismissal: null, commentary: 'Dot', createdAt: now,
+      })),
+      { seq: 11, matchId: 'demo', cycle: 1, innings: 2, overNumber: 1, ballInOver: 6, over: '1.6', ball: 'B', runs: 0, extras: 1, extraType: 'bye', isLegal: true, isWicket: false, batter: 'Batter A', nonStriker: 'Batter C', bowler: 'Bowler Y', dismissal: null, commentary: '1 bye', createdAt: now },
+    ]
+
+    const sb = calculateScoreboard(deliveries)
+    // Team runs: 1(wd) + 5(nb+4) + 2(bye) + 1(lb) + 0 + 1(bye) = 10; 9 legal balls = 1.3 overs
+    assert.equal(sb.runs, 10)
+    assert.equal(sb.legalBalls, 9)
+    assert.equal(sb.overs, '1.3')
+    assert.equal(sb.wickets, 1)
+    assert.deepEqual(sb.extras, { total: 6, wides: 1, noballs: 1, byes: 3, legbyes: 1 })
+
+    const batterA = sb.batters.find((b) => b.name === 'Batter A')!
+    assert.equal(batterA.runs, 4) // Only boundary off noball, not wide/byes
+    assert.equal(batterA.balls, 8) // Excludes wide, includes noball, bye, and 6 legals
+    assert.equal(batterA.fours, 1)
+
+    const batterB = sb.batters.find((b) => b.name === 'Batter B')!
+    assert.equal(batterB.runs, 0)
+    assert.equal(batterB.balls, 2)
+    assert.equal(batterB.notOut, false)
+    assert.equal(batterB.dismissal, 'run out (Fielder Z)')
+
+    const bowlerX = sb.bowlers.find((bw) => bw.name === 'Bowler X')!
+    assert.equal(bowlerX.overs, '0.3') // 3 legal balls (bye, lb, wicket), not wide/noball
+    assert.equal(bowlerX.runs, 6) // 1(wd) + 5(nb+4), byes & legbyes excluded
+
+    const bowlerY = sb.bowlers.find((bw) => bw.name === 'Bowler Y')!
+    assert.equal(bowlerY.overs, '1.0')
+    assert.equal(bowlerY.runs, 0)
+    assert.equal(bowlerY.maidens, 1) // 1 bye does not break Bowler Y's maiden over
   })
 })
 

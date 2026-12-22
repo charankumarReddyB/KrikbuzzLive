@@ -42,6 +42,8 @@ export function calculateScoreboard(
   let legalBalls = 0
   let wides = 0
   let noballs = 0
+  let byes = 0
+  let legbyes = 0
   let partnershipRuns = 0
   let partnershipBalls = 0
 
@@ -82,6 +84,8 @@ export function calculateScoreboard(
 
     if (ball.extraType === 'wide') wides += ball.extras
     if (ball.extraType === 'noball') noballs += ball.extras
+    if (ball.extraType === 'bye') byes += ball.extras
+    if (ball.extraType === 'legbye') legbyes += ball.extras
     if (ball.isLegal) legalBalls += 1
 
     overRunsMap.set(ball.overNumber, (overRunsMap.get(ball.overNumber) ?? 0) + totalBallRuns)
@@ -95,8 +99,12 @@ export function calculateScoreboard(
     if (ball.runs === 4) batter.fours += 1
     if (ball.runs === 6) batter.sixes += 1
 
+    // Under cricket laws, byes and leg-byes are team extras and do not count against the bowler.
+    const bowlerConceded =
+      ball.extraType === 'bye' || ball.extraType === 'legbye' ? ball.runs : totalBallRuns
+
     const bowler = getBowler(ball.bowler)
-    bowler.runs += totalBallRuns
+    bowler.runs += bowlerConceded
     if (ball.isLegal) {
       bowler.legalBalls += 1
       bowler.overLegalBalls.set(
@@ -104,7 +112,7 @@ export function calculateScoreboard(
         (bowler.overLegalBalls.get(ball.overNumber) ?? 0) + 1,
       )
     }
-    bowler.overRuns.set(ball.overNumber, (bowler.overRuns.get(ball.overNumber) ?? 0) + totalBallRuns)
+    bowler.overRuns.set(ball.overNumber, (bowler.overRuns.get(ball.overNumber) ?? 0) + bowlerConceded)
 
     partnershipRuns += totalBallRuns
     if (ball.isLegal) partnershipBalls += 1
@@ -189,7 +197,7 @@ export function calculateScoreboard(
     runsNeeded,
     ballsRemaining,
     partnership: { runs: partnershipRuns, balls: partnershipBalls },
-    extras: { total: wides + noballs, wides, noballs },
+    extras: { total: wides + noballs + byes + legbyes, wides, noballs, byes, legbyes },
     striker: latest?.batter ?? 'Rohit Sharma',
     nonStriker: latest?.nonStriker ?? 'Shubman Gill',
     currentBowler: latest?.bowler ?? 'Mitchell Starc',

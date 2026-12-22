@@ -46,6 +46,12 @@ export function formatTemplateCommentary(ball: StoredBall): string {
   if (ball.extraType === 'noball') {
     return `${prefix}, no-ball called (${ball.runs + ball.extras} total) at ${ball.over}.`
   }
+  if (ball.extraType === 'bye') {
+    return `${prefix}, ${ball.extras} bye${ball.extras === 1 ? '' : 's'} taken on ${ball.over}.`
+  }
+  if (ball.extraType === 'legbye') {
+    return `${prefix}, ${ball.extras} leg bye${ball.extras === 1 ? '' : 's'} signalled on ${ball.over}.`
+  }
   if (ball.runs === 6) {
     return `${prefix}, SIX! Launched cleanly over the rope on ${ball.over}.`
   }

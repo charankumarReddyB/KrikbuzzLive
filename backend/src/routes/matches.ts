@@ -14,6 +14,7 @@ import {
 import { DEMO_MATCH_ID, DEMO_TOTAL_OVERS } from '../matches/script.js'
 import type { CommentaryWorker } from '../matches/commentary.js'
 import type { LiveCricketFeed } from '../matches/cricketFeed.js'
+import type { InningsSummaryWorker } from '../matches/inningsSummary.js'
 import type { UserRateLimiter } from '../matches/rateLimit.js'
 import type { MatchSimulator } from '../matches/simulator.js'
 import { createOptionalAuth, createRequireAuth, requireRole } from '../middleware/auth.js'
@@ -40,6 +41,7 @@ export interface MatchesRouterOptions {
   matchAsker: MatchAsker
   askRateLimiter: UserRateLimiter
   commentaryWorker?: CommentaryWorker
+  summaryWorker?: InningsSummaryWorker
   cricketFeed?: LiveCricketFeed
   onChatMessage?: (matchId: string, message: ChatMessage) => void
   simulator?: MatchSimulator
@@ -56,6 +58,7 @@ export function createMatchesRouter({
   matchAsker,
   askRateLimiter,
   commentaryWorker,
+  summaryWorker,
   cricketFeed,
   onChatMessage,
   simulator,
@@ -67,19 +70,36 @@ export function createMatchesRouter({
   const isKnownMatch = (matchId: string) =>
     KNOWN_MATCH_IDS.has(matchId) || Boolean(cricketFeed?.hasMatch(matchId))
 
-  router.get('/', async (_req: Request, res: Response, next: NextFunction): Promise<void> => {
+  router.get('/', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
+      const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true'
       const [current, liveMatches] = await Promise.all([
         ballStore.getCurrentCycleBalls(DEMO_MATCH_ID),
-        cricketFeed ? cricketFeed.getMatches() : Promise.resolve([]),
+        cricketFeed ? cricketFeed.getMatches({ forceRefresh }) : Promise.resolve([]),
       ])
       const demoMatch = buildDemoMatchSummary(current.balls, current.lastSeq, current.cycle)
       const commentaryUsage = commentaryWorker ? await commentaryWorker.getUsage() : undefined
+      const feedMeta = cricketFeed ? cricketFeed.getMeta() : undefined
       const extraMatches = liveMatches.length > 0 ? liveMatches : STATIC_MATCHES
       res.status(200).json({
         matches: [demoMatch, ...extraMatches],
         ...(commentaryUsage ? { commentaryUsage } : {}),
+        ...(feedMeta ? { feedMeta } : {}),
       })
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  router.get('/:id/summary', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const matchId = req.params.id
+      if (!isKnownMatch(matchId)) {
+        res.status(404).json({ error: 'Match not found.' })
+        return
+      }
+      const summary = summaryWorker ? await summaryWorker.getLatest(matchId) : null
+      res.status(200).json({ summary })
     } catch (error) {
       next(error)
     }

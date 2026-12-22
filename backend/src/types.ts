@@ -30,7 +30,7 @@ export interface AuthService {
 }
 
 export type TeamCode = 'IND' | 'AUS' | 'ENG' | 'SA' | 'NZ' | 'PAK' | 'SL' | 'WI'
-export type ExtraType = 'wide' | 'noball'
+export type ExtraType = 'wide' | 'noball' | 'bye' | 'legbye'
 
 export interface DeliveryInput {
   matchId: string
@@ -89,7 +89,7 @@ export interface ScoreboardSnapshot {
   runsNeeded: number
   ballsRemaining: number
   partnership: { runs: number; balls: number }
-  extras: { total: number; wides: number; noballs: number }
+  extras: { total: number; wides: number; noballs: number; byes: number; legbyes: number }
   striker: string
   nonStriker: string
   currentBowler: string
@@ -128,8 +128,33 @@ export interface MatchSummary {
   latestSeq: number
   currentCycle: number
   source?: 'demo' | 'live-api' | 'static'
+  lastUpdatedAt?: string
   inningsScores?: InningsScoreLine[]
   scoreboard?: ScoreboardSnapshot
+}
+
+export type FeedConnectionState =
+  | 'live'
+  | 'connecting'
+  | 'reconnecting'
+  | 'delayed'
+  | 'completed'
+  | 'error'
+  | 'disabled'
+
+export interface ExternalFeedMeta {
+  provider: string
+  endpoint: string
+  state: FeedConnectionState
+  lastUpdatedAt: string | null
+  cacheTtlMs: number
+  hasLiveMatches: boolean
+  hitsToday?: number
+  hitsLimit?: number
+  rateLimited?: boolean
+  quotaExhausted?: boolean
+  stale?: boolean
+  error?: string
 }
 
 export interface BallStore {
@@ -265,6 +290,21 @@ export interface AskResult {
 
 export interface MatchAsker {
   ask(matchId: string, question: string): Promise<AskResult>
+}
+
+export interface InningsSummary {
+  matchId: string
+  cycle: number
+  innings: number
+  highlights: [string, string, string]
+  source: 'ai' | 'template'
+  createdAt: string
+}
+
+export interface InningsSummaryStore {
+  getByCycleInnings(matchId: string, cycle: number, innings: number): Promise<InningsSummary | null>
+  getLatest(matchId: string): Promise<InningsSummary | null>
+  save(entry: Omit<InningsSummary, 'createdAt'>): Promise<InningsSummary>
 }
 
 export class AppError extends Error {

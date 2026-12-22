@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict'
+import http from 'node:http'
 import { describe, it } from 'node:test'
 import request from 'supertest'
+import WebSocket from 'ws'
 import { createApp } from '../app.js'
-import { createLiveCricketFeed, mapCricApiMatch } from '../matches/cricketFeed.js'
+import { createLiveCricketFeed, mapCricApiMatch, mapCricScoreMatch } from '../matches/cricketFeed.js'
 import { createInMemoryBallStore } from '../matches/store.js'
+import { attachWebSocketServer } from '../ws.js'
 import type { AuthService } from '../types.js'
 
 const stubAuth: AuthService = {
@@ -170,5 +173,302 @@ describe('Live Cricket API feed (CricAPI / CricketData)', () => {
     assert.equal(res.status, 200)
     assert.equal(res.body.matches[0].id, 'demo')
     assert.ok(res.body.matches.length >= 4)
+  })
+
+  it('maps cricScore live, fixture, and result payloads with bracket codes and inningsScores', () => {
+    const live = mapCricScoreMatch({
+      id: 'cs-live-1',
+      matchType: '',
+      status: 'Day 4: 1st Session - England Lions lead by 249 runs',
+      ms: 'live',
+      t1: 'England Lions [ENGL]',
+      t2: 'South Africa A [SA-A]',
+      t1s: '122/6 (35.2)',
+      t2s: '319/10 (97.2)',
+      series: 'England Lions tour of South Africa, 2026',
+    })
+
+    assert.ok(live)
+    assert.equal(live.type, 'Live')
+    assert.equal(live.a, 'ENGL')
+    assert.equal(live.b, 'SA-A')
+    assert.equal(live.teamAName, 'England Lions')
+    assert.equal(live.teamBName, 'South Africa A')
+    assert.equal(live.sa, '122/6 (35.2)')
+    assert.equal(live.sb, '319/10 (97.2)')
+    assert.deepEqual(live.inningsScores, [
+      { inning: 'England Lions', runs: 122, wickets: 6, overs: '35.2' },
+      { inning: 'South Africa A', runs: 319, wickets: 10, overs: '97.2' },
+    ])
+
+    const upcoming = mapCricScoreMatch({
+      id: 'cs-up-1',
+      matchType: 't20',
+      status: 'Match starts at Dec 28, 08:15 GMT',
+      ms: 'fixture',
+      t1: 'Adelaide Strikers [ADS]',
+      t2: 'Brisbane Heat [BRH]',
+      t1s: '',
+      t2s: '',
+      series: 'Big Bash League 2026-27',
+    })
+    assert.ok(upcoming)
+    assert.equal(upcoming.type, 'Upcoming')
+    assert.equal(upcoming.a, 'ADS')
+    assert.equal(upcoming.b, 'BRH')
+    assert.equal(upcoming.sa, '')
+    assert.equal(upcoming.sb, '')
+  })
+
+  it('protects API quota on HTTP 429, enforces manual refresh cooldown, and transitions completed/delayed states', async () => {
+    let calls = 0
+    let fakeNow = 10_000_000
+    let mode: 'live' | '429' | 'completed' = 'live'
+
+    const mockFetch: typeof fetch = async () => {
+      calls += 1
+      if (mode === '429') {
+        return new Response(JSON.stringify({ status: 'failure', reason: 'Rate limit' }), {
+          status: 429,
+          headers: { 'Retry-After': '120' },
+        })
+      }
+      return new Response(
+        JSON.stringify({
+          status: 'success',
+          info: { hitsToday: 34, hitsLimit: 100 },
+          data: [
+            {
+              id: 'm1',
+              ms: mode === 'completed' ? 'result' : 'live',
+              t1: 'England Lions [ENGL]',
+              t2: 'South Africa A [SA-A]',
+              t1s: mode === 'completed' ? '250/10 (70)' : '130/6 (36)',
+              t2s: '319/10 (97.2)',
+              status: mode === 'completed' ? 'South Africa A won by 69 runs' : 'ENGL lead by 257 runs',
+              series: 'Test Tour',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+    }
+
+    const cricketFeed = createLiveCricketFeed({
+      apiKey: 'test-key',
+      cacheTtlMs: 180_000,
+      minRefreshIntervalMs: 30_000,
+      fetchFn: mockFetch,
+      now: () => fakeNow,
+    })
+
+    const app = createApp({
+      authService: stubAuth,
+      ballStore: createInMemoryBallStore(),
+      cricketFeed,
+    })
+
+    // Initial fetch succeeds -> LIVE with hits metadata.
+    const first = await request(app).get('/api/matches').expect(200)
+    assert.equal(calls, 1)
+    assert.equal(first.body.feedMeta.state, 'live')
+    assert.equal(first.body.feedMeta.hitsToday, 34)
+    assert.equal(first.body.feedMeta.hitsLimit, 100)
+
+    // Manual refresh within 30s cooldown does NOT hit upstream again.
+    fakeNow += 5_000
+    await request(app).get('/api/matches?refresh=1').expect(200)
+    assert.equal(calls, 1)
+
+    // After 30s cooldown, manual refresh hits upstream once.
+    fakeNow += 30_000
+    mode = '429'
+    const rateRes = await request(app).get('/api/matches?refresh=1').expect(200)
+    assert.equal(calls, 2)
+    assert.equal(rateRes.body.feedMeta.rateLimited, true)
+    assert.equal(rateRes.body.feedMeta.state, 'error')
+    // Cached match is preserved cleanly rather than crashing.
+    assert.equal(rateRes.body.matches[1].id, 'm1')
+
+    // Subsequent calls during Retry-After 120s backoff do NOT retry continuously.
+    fakeNow += 60_000
+    await request(app).get('/api/matches?refresh=1').expect(200)
+    assert.equal(calls, 2)
+
+    // After both Retry-After (120s) and cacheTtlMs (180s) expire, completed match transitions feedMeta.state to completed.
+    fakeNow += 90_000
+    mode = 'completed'
+    const doneRes = await request(app).get('/api/matches').expect(200)
+    assert.equal(calls, 3)
+    assert.equal(doneRes.body.feedMeta.state, 'completed')
+    assert.equal(doneRes.body.feedMeta.hasLiveMatches, false)
+
+    // When hitsToday >= hitsLimit, quotaExhausted + stale are flagged and subsequent refreshes are blocked until UTC reset.
+    fakeNow += 200_000
+    mode = 'live'
+    const mockQuotaFetch: typeof fetch = async () => {
+      calls += 1
+      return new Response(
+        JSON.stringify({
+          status: 'failure',
+          reason: 'hits today exceeded hits limit',
+          info: { hitsToday: 101, hitsLimit: 100 },
+        }),
+        { status: 200 },
+      )
+    }
+    const exhaustedFeed = createLiveCricketFeed({
+      apiKey: 'test-key',
+      cacheTtlMs: 180_000,
+      fetchFn: async (...args) => {
+        if (calls === 3) return mockFetch(...args)
+        return mockQuotaFetch(...args)
+      },
+      now: () => fakeNow,
+    })
+    const exApp = createApp({ authService: stubAuth, ballStore: createInMemoryBallStore(), cricketFeed: exhaustedFeed })
+    await request(exApp).get('/api/matches').expect(200)
+    fakeNow += 200_000
+    const exRes = await request(exApp).get('/api/matches?refresh=1').expect(200)
+    assert.equal(exRes.body.feedMeta.quotaExhausted, true)
+    assert.equal(exRes.body.feedMeta.stale, true)
+    assert.equal(exRes.body.matches[1].id, 'm1')
+    const callsAtExhaustion = calls
+    fakeNow += 30 * 60_000
+    await request(exApp).get('/api/matches?refresh=1').expect(200)
+    assert.equal(calls, callsAtExhaustion)
+  })
+
+  it('fails over automatically to alternative API key when primary key hits daily limit, then stops only when all keys are exhausted', async () => {
+    let fakeNow = 20_000_000
+    let key1Exhausted = true
+    let key2Exhausted = false
+    const seenUrls: string[] = []
+
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input)
+      seenUrls.push(url)
+      if (url.includes('key-one') && key1Exhausted) {
+        return new Response(
+          JSON.stringify({ status: 'failure', reason: 'hits today exceeded hits limit', info: { hitsToday: 105, hitsLimit: 100 } }),
+          { status: 200 },
+        )
+      }
+      if (url.includes('key-two') && key2Exhausted) {
+        return new Response(
+          JSON.stringify({ status: 'failure', reason: 'Blocked for today', info: { hitsToday: 100, hitsLimit: 100 } }),
+          { status: 200 },
+        )
+      }
+      return new Response(
+        JSON.stringify({
+          status: 'success',
+          info: { hitsToday: 12, hitsLimit: 100 },
+          data: [
+            {
+              id: 'm-live-alt',
+              ms: 'live',
+              t1: 'India [IND]',
+              t2: 'Australia [AUS]',
+              t1s: '88/2 (9.4)',
+              t2s: '—',
+              status: 'India opt to bat',
+              series: 'T20 Series',
+            },
+          ],
+        }),
+        { status: 200 },
+      )
+    }
+
+    const feed = createLiveCricketFeed({
+      apiKeys: ['key-one', 'key-two'],
+      cacheTtlMs: 180_000,
+      minRefreshIntervalMs: 30_000,
+      fetchFn: mockFetch,
+      now: () => fakeNow,
+    })
+
+    // Key 1 fails quota -> seamlessly succeeds on Key 2 within the same getMatches() call.
+    const matches = await feed.getMatches()
+    assert.equal(matches.length, 1)
+    assert.equal(matches[0].id, 'm-live-alt')
+    assert.equal(seenUrls.length, 2)
+    assert.equal(feed.getMeta().state, 'live')
+    assert.equal(feed.getMeta().provider, 'CricketData.org (key 2/2)')
+    assert.equal(feed.getMeta().hitsToday, 12)
+    assert.equal(feed.getMeta().quotaExhausted, undefined)
+
+    // Subsequent poll reuses healthy Key 2 without retrying cooled-down Key 1.
+    fakeNow += 200_000
+    await feed.getMatches()
+    assert.equal(seenUrls.length, 3)
+    assert.ok(seenUrls[2].includes('key-two'))
+
+    // When Key 2 also exhausts -> quotaExhausted & stale become true, cached matches preserved, no further retries.
+    fakeNow += 200_000
+    key2Exhausted = true
+    const staleMatches = await feed.getMatches()
+    assert.equal(staleMatches[0].id, 'm-live-alt')
+    assert.equal(feed.getMeta().quotaExhausted, true)
+    assert.equal(feed.getMeta().stale, true)
+
+    const countBefore = seenUrls.length
+    fakeNow += 200_000
+    await feed.getMatches({ forceRefresh: true })
+    assert.equal(seenUrls.length, countBefore)
+  })
+
+  it('pushes updated matches over WebSocket via broadcastMatches', async () => {
+    const ballStore = createInMemoryBallStore()
+    const app = createApp({ authService: stubAuth, ballStore })
+    const server = http.createServer(app)
+    const hub = attachWebSocketServer(server, ballStore)
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const addr = server.address()
+    assert.ok(addr && typeof addr !== 'string')
+
+    try {
+      const ws = new WebSocket(`ws://127.0.0.1:${addr.port}/ws?matchId=demo&since=0`)
+      await new Promise<void>((resolve, reject) => {
+        ws.once('open', () => resolve())
+        ws.once('error', reject)
+      })
+      // Give initial replay tick a moment so state switches to live.
+      await new Promise((r) => setTimeout(r, 30))
+
+      const received = new Promise<{ type: string; matches: Array<{ id: string; sa: string }> }>((resolve) => {
+        ws.on('message', (raw) => {
+          const parsed = JSON.parse(String(raw))
+          if (parsed.type === 'matches') resolve(parsed)
+        })
+      })
+
+      hub.broadcastMatches([
+        {
+          id: 'cs-1',
+          type: 'Live',
+          event: 'T20 · Live Match',
+          venue: 'Test Ground',
+          a: 'IND',
+          b: 'AUS',
+          sa: '145/3 (15.2)',
+          sb: '—',
+          status: 'India batting',
+          latestSeq: 0,
+          currentCycle: 1,
+          source: 'live-api',
+        },
+      ])
+
+      const msg = await received
+      assert.equal(msg.type, 'matches')
+      assert.equal(msg.matches[0].id, 'cs-1')
+      assert.equal(msg.matches[0].sa, '145/3 (15.2)')
+      ws.close()
+    } finally {
+      await hub.close()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
   })
 })

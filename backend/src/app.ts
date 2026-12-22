@@ -6,6 +6,7 @@ import { createMatchAsker } from './matches/ask.js'
 import { createInMemoryChatStore } from './matches/chatStore.js'
 import type { CommentaryWorker } from './matches/commentary.js'
 import type { LiveCricketFeed } from './matches/cricketFeed.js'
+import type { InningsSummaryWorker } from './matches/inningsSummary.js'
 import { createChatModerator } from './matches/moderation.js'
 import { createInMemoryPredictionStore } from './matches/predictionStore.js'
 import { createUserRateLimiter, type UserRateLimiter } from './matches/rateLimit.js'
@@ -13,6 +14,7 @@ import type { MatchSimulator } from './matches/simulator.js'
 import { createInMemoryBallStore } from './matches/store.js'
 import { createAuthRouter } from './routes/auth.js'
 import { createMatchesRouter } from './routes/matches.js'
+import { validateRequestOrigin } from './origins.js'
 import {
   AppError,
   type AuthService,
@@ -37,11 +39,13 @@ export interface CreateAppOptions {
   matchAsker?: MatchAsker
   askRateLimiter?: UserRateLimiter
   commentaryWorker?: CommentaryWorker
+  summaryWorker?: InningsSummaryWorker
   cricketFeed?: LiveCricketFeed
   onChatMessage?: (matchId: string, message: ChatMessage) => void
   simulator?: MatchSimulator
   simulatorEnabled?: boolean
   frontendDistPath?: string
+  allowedOrigins?: string[]
 }
 
 export function createApp({
@@ -54,15 +58,40 @@ export function createApp({
   matchAsker = createMatchAsker({ ballStore }),
   askRateLimiter = createUserRateLimiter({ maxRequests: 6, windowMs: 10_000 }),
   commentaryWorker,
+  summaryWorker,
   cricketFeed,
   onChatMessage,
   simulator,
   simulatorEnabled = true,
   frontendDistPath = DEFAULT_FRONTEND_DIST,
+  allowedOrigins = [],
 }: CreateAppOptions): Express {
   const app = express()
 
   app.disable('x-powered-by')
+  app.set('trust proxy', 1)
+  app.use((req: Request, res: Response, next: NextFunction): void => {
+    const verdict = validateRequestOrigin(req.headers.origin, allowedOrigins, req)
+    if (verdict.hasOrigin) {
+      res.setHeader('Vary', 'Origin')
+      if (!verdict.allowed || !verdict.origin) {
+        res.status(403).json({ error: 'Origin not allowed.' })
+        return
+      }
+      res.setHeader('Access-Control-Allow-Origin', verdict.origin)
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type')
+      res.setHeader('Access-Control-Max-Age', '86400')
+      if (req.method === 'OPTIONS') {
+        res.status(204).end()
+        return
+      }
+    } else if (req.method === 'OPTIONS') {
+      res.status(204).end()
+      return
+    }
+    next()
+  })
   app.use(express.json({ limit: '100kb' }))
 
   app.get('/api/health', (_req: Request, res: Response): void => {
@@ -82,6 +111,7 @@ export function createApp({
       matchAsker,
       askRateLimiter,
       commentaryWorker,
+      summaryWorker,
       cricketFeed,
       onChatMessage,
       simulator,

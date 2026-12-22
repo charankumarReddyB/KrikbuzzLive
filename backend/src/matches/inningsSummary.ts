@@ -1,0 +1,392 @@
+import { createClient, type SupabaseClient } from '@supabase/supabase-js'
+import type { SupabaseConfig } from '../supabase.js'
+import {
+  AppError,
+  type BallEvent,
+  type BallStore,
+  type InningsSummary,
+  type InningsSummaryStore,
+  type ScoreboardSnapshot,
+  type StoredBall,
+} from '../types.js'
+import { calculateScoreboard } from './scoreboard.js'
+import { DEMO_MATCH_ID } from './script.js'
+
+interface SummaryRow {
+  match_id: string
+  cycle: number
+  innings: number
+  highlights: [string, string, string] | string[]
+  source: 'ai' | 'template'
+  created_at: string
+}
+
+function mapRow(row: SummaryRow): InningsSummary {
+  const list = Array.isArray(row.highlights) ? row.highlights.slice(0, 3) : []
+  while (list.length < 3) list.push('Innings completed.')
+  return {
+    matchId: row.match_id,
+    cycle: row.cycle,
+    innings: row.innings,
+    highlights: [String(list[0]), String(list[1]), String(list[2])],
+    source: row.source,
+    createdAt: row.created_at,
+  }
+}
+
+function isMissingSummaryTableError(error: { code?: string; message?: string } | null): boolean {
+  if (!error) return false
+  return (
+    error.code === 'PGRST205' ||
+    error.code === '42P01' ||
+    /schema cache|innings_summaries.*does not exist/i.test(error.message ?? '')
+  )
+}
+
+export function createSupabaseSummaryStore(config: SupabaseConfig): InningsSummaryStore {
+  const adminClient: SupabaseClient = createClient(config.supabaseUrl, config.supabaseServiceRoleKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+    },
+  })
+  const fallbackStore = createInMemorySummaryStore()
+  let warnedMissingTable = false
+
+  function warnMissingOnce(): void {
+    if (warnedMissingTable) return
+    warnedMissingTable = true
+    console.warn('Supabase table public.innings_summaries not found; using in-memory summary store until SQL is run.')
+  }
+
+  return {
+    async getByCycleInnings(matchId: string, cycle: number, innings: number): Promise<InningsSummary | null> {
+      const { data, error } = await adminClient
+        .from('innings_summaries')
+        .select('*')
+        .eq('match_id', matchId)
+        .eq('cycle', cycle)
+        .eq('innings', innings)
+        .maybeSingle<SummaryRow>()
+
+      if (error) {
+        if (isMissingSummaryTableError(error)) {
+          warnMissingOnce()
+          return fallbackStore.getByCycleInnings(matchId, cycle, innings)
+        }
+        console.error('Failed to read innings summary:', error.message)
+        throw new AppError(500, 'Failed to read innings summary.')
+      }
+
+      return data ? mapRow(data) : null
+    },
+
+    async getLatest(matchId: string): Promise<InningsSummary | null> {
+      const { data, error } = await adminClient
+        .from('innings_summaries')
+        .select('*')
+        .eq('match_id', matchId)
+        .order('cycle', { ascending: false })
+        .order('innings', { ascending: false })
+        .limit(1)
+        .maybeSingle<SummaryRow>()
+
+      if (error) {
+        if (isMissingSummaryTableError(error)) {
+          warnMissingOnce()
+          return fallbackStore.getLatest(matchId)
+        }
+        console.error('Failed to read latest innings summary:', error.message)
+        throw new AppError(500, 'Failed to read innings summary.')
+      }
+
+      return data ? mapRow(data) : null
+    },
+
+    async save(entry: Omit<InningsSummary, 'createdAt'>): Promise<InningsSummary> {
+      const { data, error } = await adminClient
+        .from('innings_summaries')
+        .upsert(
+          {
+            match_id: entry.matchId,
+            cycle: entry.cycle,
+            innings: entry.innings,
+            highlights: entry.highlights,
+            source: entry.source,
+          },
+          { onConflict: 'match_id,cycle,innings' },
+        )
+        .select('*')
+        .single<SummaryRow>()
+
+      if (error || !data) {
+        if (isMissingSummaryTableError(error)) {
+          warnMissingOnce()
+          return fallbackStore.save(entry)
+        }
+        console.error('Failed to persist innings summary:', error?.message ?? 'no data')
+        throw new AppError(500, 'Failed to save innings summary.')
+      }
+
+      return mapRow(data)
+    },
+  }
+}
+
+export function createInMemorySummaryStore(seed: InningsSummary[] = []): InningsSummaryStore {
+  const map = new Map<string, InningsSummary>()
+  for (const item of seed) {
+    map.set(`${item.matchId}:${item.cycle}:${item.innings}`, item)
+  }
+
+  return {
+    async getByCycleInnings(matchId: string, cycle: number, innings: number): Promise<InningsSummary | null> {
+      return map.get(`${matchId}:${cycle}:${innings}`) ?? null
+    },
+
+    async getLatest(matchId: string): Promise<InningsSummary | null> {
+      const entries = Array.from(map.values())
+        .filter((s) => s.matchId === matchId)
+        .sort((a, b) => b.cycle - a.cycle || b.innings - a.innings)
+      return entries[0] ?? null
+    },
+
+    async save(entry: Omit<InningsSummary, 'createdAt'>): Promise<InningsSummary> {
+      const stored: InningsSummary = { ...entry, createdAt: new Date().toISOString() }
+      map.set(`${entry.matchId}:${entry.cycle}:${entry.innings}`, stored)
+      return stored
+    },
+  }
+}
+
+export function isInningsComplete(sb: ScoreboardSnapshot): boolean {
+  return sb.legalBalls > 0 && (sb.runs >= sb.target || sb.ballsRemaining === 0 || sb.wickets >= 10)
+}
+
+export function buildGroundedHighlights(sb: ScoreboardSnapshot): [string, string, string] {
+  const topBatter = [...sb.batters].sort((a, b) => b.runs - a.runs || a.balls - b.balls)[0]
+  const topBowler = [...sb.bowlers].sort((a, b) => b.wickets - a.wickets || a.runs - b.runs)[0]
+  const bestOverRuns = sb.overTotals.length > 0 ? Math.max(...sb.overTotals) : 0
+  const bestOverIndex = bestOverRuns > 0 ? sb.overTotals.indexOf(bestOverRuns) + 1 : 1
+
+  const h1 = `Result & total: India finished on ${sb.runs}/${sb.wickets} in ${sb.overs} overs (target ${sb.target}) — ${sb.statusText}.`
+  const h2 = topBatter
+    ? `Batting standouts: ${topBatter.name} led with ${topBatter.runs}${topBatter.notOut ? '*' : ''} off ${topBatter.balls} balls (${topBatter.fours} fours, ${topBatter.sixes} sixes); biggest over was Over ${bestOverIndex} (${bestOverRuns} runs).`
+    : `Extras & pacing: Run rate finished at ${sb.runRate.toFixed(2)} with ${sb.extras.total} extras conceded.`
+  const h3 = topBowler
+    ? `Bowling impact: ${topBowler.name} returned ${topBowler.wickets}/${topBowler.runs} in ${topBowler.overs} overs (economy ${topBowler.economy}); extras totaled ${sb.extras.total}.`
+    : `Innings discipline: ${sb.wickets} wickets fell across ${sb.overs} overs.`
+
+  return [h1, h2, h3]
+}
+
+function collectAllowedNumbers(sb: ScoreboardSnapshot): Set<string> {
+  const nums = new Set<string>([
+    String(sb.runs),
+    String(sb.wickets),
+    sb.overs,
+    String(sb.target),
+    sb.runRate.toFixed(2),
+    String(sb.extras.total),
+    String(sb.extras.wides),
+    String(sb.extras.noballs),
+    String(sb.extras.byes),
+    String(sb.extras.legbyes),
+    ...sb.overTotals.map((r) => String(r)),
+    ...sb.overTotals.map((_, i) => String(i + 1)),
+  ])
+
+  for (const b of sb.batters) {
+    nums.add(String(b.runs))
+    nums.add(String(b.balls))
+    nums.add(String(b.fours))
+    nums.add(String(b.sixes))
+    nums.add(b.strikeRate)
+  }
+
+  for (const bw of sb.bowlers) {
+    nums.add(bw.overs)
+    nums.add(String(bw.runs))
+    nums.add(String(bw.wickets))
+    nums.add(String(bw.maidens))
+    nums.add(bw.economy)
+  }
+
+  return nums
+}
+
+export function verifyHighlightsNumbers(highlights: readonly string[], sb: ScoreboardSnapshot): boolean {
+  if (highlights.length !== 3 || highlights.some((h) => !h.trim())) return false
+  const allowed = collectAllowedNumbers(sb)
+  for (const line of highlights) {
+    const matches = line.match(/\d+(?:\.\d+)?/g) ?? []
+    for (const token of matches) {
+      if (!allowed.has(token)) {
+        return false
+      }
+    }
+  }
+  return true
+}
+
+const SUMMARY_SYSTEM_PROMPT = [
+  'You summarize a completed cricket innings into EXACTLY 3 concise highlights.',
+  'Use ONLY facts and numbers present in STATS_JSON. Never invent any numbers or player stats.',
+  'Reply ONLY with JSON: {"highlights": [string, string, string]}.',
+].join(' ')
+
+export interface InningsSummaryWorker {
+  maybeGenerateForBall(event: BallEvent, cycleBalls: readonly StoredBall[]): void
+  generateNow(matchId: string, cycle: number, innings: number, balls: readonly StoredBall[]): Promise<InningsSummary | null>
+  getLatest(matchId: string): Promise<InningsSummary | null>
+}
+
+export function createInningsSummaryWorker({
+  ballStore,
+  summaryStore = createInMemorySummaryStore(),
+  groqApiKey,
+  geminiApiKey,
+  groqModel = 'openai/gpt-oss-20b',
+  geminiModel = 'gemini-3.5-flash-lite',
+  timeoutMs = 5000,
+  fetchFn = fetch,
+  onSummary,
+}: {
+  ballStore: BallStore
+  summaryStore?: InningsSummaryStore
+  groqApiKey?: string
+  geminiApiKey?: string
+  groqModel?: string
+  geminiModel?: string
+  timeoutMs?: number
+  fetchFn?: typeof fetch
+  onSummary?: (matchId: string, summary: InningsSummary) => void
+}): InningsSummaryWorker {
+  const inFlightKeys = new Set<string>()
+
+  async function requestAiHighlights(sb: ScoreboardSnapshot): Promise<[string, string, string] | null> {
+    if (!groqApiKey && !geminiApiKey) return null
+
+    const statsPayload = JSON.stringify({
+      score: `${sb.runs}/${sb.wickets}`,
+      overs: sb.overs,
+      target: sb.target,
+      runRate: sb.runRate.toFixed(2),
+      status: sb.statusText,
+      extras: sb.extras,
+      topBatters: [...sb.batters].sort((a, b) => b.runs - a.runs).slice(0, 3),
+      topBowlers: [...sb.bowlers].sort((a, b) => b.wickets - a.wickets || a.runs - b.runs).slice(0, 3),
+      overTotals: sb.overTotals,
+    })
+
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    timer.unref?.()
+
+    try {
+      let rawContent = ''
+      if (groqApiKey) {
+        const res = await fetchFn('https://api.groq.com/openai/v1/chat/completions', {
+          method: 'POST',
+          signal: controller.signal,
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${groqApiKey}` },
+          body: JSON.stringify({
+            model: groqModel,
+            temperature: 0.2,
+            response_format: { type: 'json_object' },
+            messages: [
+              { role: 'system', content: SUMMARY_SYSTEM_PROMPT },
+              { role: 'user', content: `STATS_JSON=${statsPayload}` },
+            ],
+          }),
+        })
+        if (!res.ok) throw new Error(`Groq summary HTTP ${res.status}`)
+        const payload = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> }
+        rawContent = payload.choices?.[0]?.message?.content ?? ''
+      } else {
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent`
+        const res = await fetchFn(url, {
+          method: 'POST',
+          signal: controller.signal,
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': geminiApiKey ?? '' },
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: SUMMARY_SYSTEM_PROMPT }] },
+            contents: [{ role: 'user', parts: [{ text: `STATS_JSON=${statsPayload}` }] }],
+            generationConfig: { temperature: 0.2, responseMimeType: 'application/json' },
+          }),
+        })
+        if (!res.ok) throw new Error(`Gemini summary HTTP ${res.status}`)
+        const payload = (await res.json()) as {
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>
+        }
+        rawContent = payload.candidates?.[0]?.content?.parts?.[0]?.text ?? ''
+      }
+
+      const parsed = JSON.parse(rawContent.trim()) as { highlights?: unknown }
+      if (!Array.isArray(parsed.highlights) || parsed.highlights.length !== 3) return null
+      const clean = parsed.highlights.map((h) => String(h).trim())
+      if (!verifyHighlightsNumbers(clean, sb)) return null
+      return [clean[0], clean[1], clean[2]]
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      console.warn('Innings summary AI fallback used:', msg)
+      return null
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  async function generateNow(
+    matchId: string,
+    cycle: number,
+    innings: number,
+    balls: readonly StoredBall[],
+  ): Promise<InningsSummary | null> {
+    const key = `${matchId}:${cycle}:${innings}`
+    if (inFlightKeys.has(key)) return null
+    inFlightKeys.add(key)
+
+    try {
+      const existing = await summaryStore.getByCycleInnings(matchId, cycle, innings)
+      if (existing) return existing
+
+      const sb = calculateScoreboard(balls)
+      if (!isInningsComplete(sb)) return null
+
+      const aiHighlights = await requestAiHighlights(sb)
+      const saved = await summaryStore.save({
+        matchId,
+        cycle,
+        innings,
+        highlights: aiHighlights ?? buildGroundedHighlights(sb),
+        source: aiHighlights ? 'ai' : 'template',
+      })
+      onSummary?.(matchId, saved)
+      return saved
+    } finally {
+      inFlightKeys.delete(key)
+    }
+  }
+
+  return {
+    maybeGenerateForBall(event: BallEvent, cycleBalls: readonly StoredBall[]): void {
+      if (!isInningsComplete(event.scoreboard)) return
+      void generateNow(event.matchId, event.cycle, event.innings, cycleBalls).catch((error) => {
+        console.error('Failed to generate innings summary:', error)
+      })
+    },
+
+    generateNow,
+
+    async getLatest(matchId: string): Promise<InningsSummary | null> {
+      const existing = await summaryStore.getLatest(matchId)
+      if (existing) return existing
+      if (matchId !== DEMO_MATCH_ID) return null
+      const current = await ballStore.getCurrentCycleBalls(matchId)
+      if (current.balls.length === 0) return null
+      const latestInnings = current.balls.at(-1)?.innings ?? 2
+      return generateNow(matchId, current.cycle, latestInnings, current.balls)
+    },
+  }
+}

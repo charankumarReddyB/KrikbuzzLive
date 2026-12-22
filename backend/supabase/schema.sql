@@ -39,7 +39,7 @@ create table if not exists public.balls (
   ball_label text not null,
   runs integer not null default 0,
   extras integer not null default 0,
-  extra_type text check (extra_type in ('wide', 'noball')),
+  extra_type text check (extra_type in ('wide', 'noball', 'bye', 'legbye')),
   is_legal boolean not null default true,
   is_wicket boolean not null default false,
   batter text not null,
@@ -168,7 +168,70 @@ drop policy if exists "ball_commentary_delete_all" on public.ball_commentary;
 revoke all on table public.ball_commentary from anon, authenticated;
 grant all on table public.ball_commentary to service_role;
 
--- 9. Promote one existing user to admin (uncomment and replace the email after they sign up):
+-- 9. Phase G2: persistent AI innings summaries (3 grounded highlights on innings completion)
+create table if not exists public.innings_summaries (
+  match_id text not null,
+  cycle integer not null,
+  innings integer not null,
+  highlights jsonb not null,
+  source text not null check (source in ('ai', 'template')),
+  created_at timestamptz not null default now(),
+  primary key (match_id, cycle, innings)
+);
+
+alter table public.innings_summaries enable row level security;
+
+drop policy if exists "innings_summaries_select_all" on public.innings_summaries;
+drop policy if exists "innings_summaries_insert_all" on public.innings_summaries;
+drop policy if exists "innings_summaries_update_all" on public.innings_summaries;
+drop policy if exists "innings_summaries_delete_all" on public.innings_summaries;
+
+revoke all on table public.innings_summaries from anon, authenticated;
+grant all on table public.innings_summaries to service_role;
+
+-- 10. Phase G1 / Simulator safety: distributed single-producer lease lock
+create table if not exists public.simulator_locks (
+  match_id text primary key,
+  owner_id text not null,
+  expires_at timestamptz not null
+);
+
+alter table public.simulator_locks enable row level security;
+revoke all on table public.simulator_locks from anon, authenticated;
+grant all on table public.simulator_locks to service_role;
+
+create or replace function public.acquire_simulator_lock(
+  p_match_id text,
+  p_owner_id text,
+  p_ttl_ms integer default 10000
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_now timestamptz := clock_timestamp();
+  v_exp timestamptz := v_now + (greatest(1000, p_ttl_ms) || ' milliseconds')::interval;
+  v_row public.simulator_locks%rowtype;
+begin
+  insert into public.simulator_locks (match_id, owner_id, expires_at)
+  values (p_match_id, p_owner_id, v_exp)
+  on conflict (match_id) do update
+    set owner_id = excluded.owner_id,
+        expires_at = excluded.expires_at
+    where public.simulator_locks.owner_id = excluded.owner_id
+       or public.simulator_locks.expires_at <= v_now
+  returning * into v_row;
+
+  return found;
+end;
+$$;
+
+revoke all on function public.acquire_simulator_lock(text, text, integer) from public, anon, authenticated;
+grant execute on function public.acquire_simulator_lock(text, text, integer) to service_role;
+
+-- 11. Promote one existing user to admin (uncomment and replace the email after they sign up):
 -- update public.profiles
 -- set role = 'admin'
 -- where id = (

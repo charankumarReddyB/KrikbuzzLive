@@ -1,3 +1,4 @@
+import crypto from 'node:crypto'
 import http from 'node:http'
 import { createApp } from './app.js'
 import { loadConfig } from './config.js'
@@ -6,6 +7,10 @@ import { createSupabaseChatStore } from './matches/chatStore.js'
 import { createCommentaryGenerator, createCommentaryWorker } from './matches/commentary.js'
 import { createSupabaseCommentaryStore } from './matches/commentaryStore.js'
 import { createLiveCricketFeed } from './matches/cricketFeed.js'
+import { createInningsSummaryWorker, createSupabaseSummaryStore } from './matches/inningsSummary.js'
+import { createRedisProducerLock, createSupabaseProducerLock, type ProducerLock } from './matches/producerLock.js'
+import { createRedisPubSub, type PubSubBus } from './matches/pubsub.js'
+import { buildDemoMatchSummary } from './matches/scoreboard.js'
 import { createChatModerator } from './matches/moderation.js'
 import { createSupabasePredictionStore } from './matches/predictionStore.js'
 import { createUserRateLimiter } from './matches/rateLimit.js'
@@ -22,8 +27,9 @@ const ballStore = createSupabaseBallStore(config)
 const predictionStore = createSupabasePredictionStore(config)
 const chatStore = createSupabaseChatStore(config)
 const commentaryStore = createSupabaseCommentaryStore(config)
+const summaryStore = createSupabaseSummaryStore(config)
 const cricketFeed = createLiveCricketFeed({
-  apiKey: config.cricketApiKey,
+  apiKeys: config.cricketApiKeys,
   cacheTtlMs: config.cricketCacheTtlMs,
 })
 const chatModerator = createChatModerator({
@@ -62,6 +68,18 @@ const commentaryWorker = createCommentaryWorker({
   },
 })
 
+const summaryWorker = createInningsSummaryWorker({
+  ballStore,
+  summaryStore,
+  groqApiKey: config.groqApiKey,
+  geminiApiKey: config.geminiApiKey,
+  groqModel: config.groqModel,
+  geminiModel: config.geminiModel,
+  onSummary(matchId, summary) {
+    wsHub?.broadcastSummary(matchId, summary)
+  },
+})
+
 const scorer = config.simulatorEnabled
   ? createOverScorer({
       ballStore,
@@ -73,18 +91,28 @@ const scorer = config.simulatorEnabled
     })
   : undefined
 
+const instanceId = crypto.randomUUID()
+let activeLock: ProducerLock | undefined
+
 const simulator = config.simulatorEnabled
   ? createMatchSimulator({
       ballStore,
       matchId: DEMO_MATCH_ID,
       intervalMs: 2500,
       deferCommentary: true,
+      producerLock: {
+        kind: 'supabase',
+        ownerId: instanceId,
+        acquireOrRenew: () => (activeLock ? activeLock.acquireOrRenew() : Promise.resolve(true)),
+        release: () => (activeLock ? activeLock.release() : Promise.resolve()),
+      },
       onBall(event) {
         wsHub?.broadcast(event)
       },
       onAfterBall(event, cycleBalls) {
         scorer?.scheduleSettle(event, cycleBalls)
         commentaryWorker.scheduleCommentary(event)
+        summaryWorker.maybeGenerateForBall(event, cycleBalls)
       },
     })
   : undefined
@@ -99,17 +127,70 @@ const app = createApp({
   matchAsker,
   askRateLimiter,
   commentaryWorker,
+  summaryWorker,
   cricketFeed,
   onChatMessage(matchId, message) {
     wsHub?.broadcastChat(matchId, message)
   },
   simulator,
   simulatorEnabled: config.simulatorEnabled,
+  allowedOrigins: config.frontendOrigins,
 })
 const server = http.createServer(app)
-wsHub = attachWebSocketServer(server, ballStore)
 
 async function start(): Promise<void> {
+  let pubsub: PubSubBus | undefined
+  if (config.redisUrl) {
+    try {
+      pubsub = await createRedisPubSub(config.redisUrl)
+      console.log('Connected to Redis Pub/Sub for cross-instance WebSocket scaling.')
+    } catch (error) {
+      console.warn('Redis Pub/Sub unavailable, continuing in single-instance WebSocket mode:', error)
+    }
+  }
+  activeLock = pubsub?.redisClient
+    ? createRedisProducerLock(pubsub.redisClient, DEMO_MATCH_ID, instanceId)
+    : createSupabaseProducerLock(config, DEMO_MATCH_ID, instanceId)
+  wsHub = attachWebSocketServer(server, ballStore, {
+    pubsub,
+    allowedOrigins: config.frontendOrigins,
+  })
+
+  let cricketFeedTimer: ReturnType<typeof setInterval> | undefined
+  let shuttingDown = false
+
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return
+    shuttingDown = true
+    console.log(`Received ${signal}; shutting down Krikbuzz Live cleanly...`)
+    const failsafe = setTimeout(() => {
+      console.warn('Graceful shutdown timed out; forcing exit.')
+      process.exit(1)
+    }, 5000)
+    failsafe.unref?.()
+
+    if (cricketFeedTimer) clearInterval(cricketFeedTimer)
+    simulator?.stop()
+
+    void (async () => {
+      try {
+        await activeLock?.release()
+        await wsHub?.close()
+        await pubsub?.close()
+      } catch (err) {
+        console.warn('Error during resource cleanup:', err)
+      } finally {
+        server.close(() => {
+          clearTimeout(failsafe)
+          process.exit(0)
+        })
+        server.closeIdleConnections?.()
+      }
+    })()
+  }
+  process.once('SIGINT', () => shutdown('SIGINT'))
+  process.once('SIGTERM', () => shutdown('SIGTERM'))
+
   await commentaryWorker.init()
 
   if (simulator && scorer) {
@@ -129,7 +210,37 @@ async function start(): Promise<void> {
     console.log('Simulator disabled (SIMULATOR_ENABLED=false); skipping background simulation.')
   }
 
-  server.listen(config.port, () => {
+  if (config.cricketApiKeys.length > 0) {
+    let lastFingerprint = ''
+    cricketFeedTimer = setInterval(async () => {
+      if (!wsHub || wsHub.clientCount() === 0) return
+      const currentMeta = cricketFeed.getMeta()
+      // Only poll CricAPI automatically when viewers are connected and either initial load
+      // hasn't run yet or at least one live match is active (and never while rate-limited).
+      if (currentMeta.rateLimited) return
+      if (currentMeta.lastUpdatedAt !== null && !currentMeta.hasLiveMatches) return
+
+      try {
+        const liveMatches = await cricketFeed.getMatches()
+        const nextMeta = cricketFeed.getMeta()
+        const fingerprint = [
+          nextMeta.state,
+          nextMeta.error ?? '',
+          ...liveMatches.map((m) => `${m.id}:${m.type}:${m.sa}:${m.sb}:${m.status}`),
+        ].join('|')
+        if (fingerprint === lastFingerprint) return
+        lastFingerprint = fingerprint
+        const current = await ballStore.getCurrentCycleBalls(DEMO_MATCH_ID)
+        const demoMatch = buildDemoMatchSummary(current.balls, current.lastSeq, current.cycle)
+        wsHub.broadcastMatches([demoMatch, ...liveMatches], nextMeta)
+      } catch (error) {
+        console.warn('Live cricket push refresh failed:', error)
+      }
+    }, config.cricketCacheTtlMs)
+    cricketFeedTimer.unref?.()
+  }
+
+  server.listen(config.port, '0.0.0.0', () => {
     console.log(`Krikbuzz Live server listening on port ${config.port}`)
   })
 }

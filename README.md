@@ -8,26 +8,27 @@ A real-time cricket match centre with live scores, predictions, fan chat and AI 
 
 | Feature | State |
 |---|---|
-| Signup, login, fan and admin roles | Built |
-| Looping demo simulator, scoreboard, WebSocket replay | Built |
-| Over predictions and leaderboard | Built |
-| Fan chat, rate limit, moderation | Built; live AI test pending |
-| AI commentary and "Ask the match" | Built; live AI test pending |
-| Final mobile and accessibility pass | Pending |
+| Signup, login, fan and admin roles | Built & verified |
+| Looping demo simulator, scoreboard, WebSocket replay | Built & verified |
+| Over predictions and leaderboard | Built & verified |
+| Fan chat, rate limit, AI moderation | Built & verified |
+| AI commentary, "Ask the match" & innings summary | Built & verified |
+| Responsive mobile UI, offline/error states, accessibility | Built & verified |
+| Single-service & split Vercel/Render deployment | Built & verified |
 
 ## Stack
 
-React, TypeScript and Vite (frontend) · Node, Express and ws (backend) · Supabase (auth and Postgres) · Groq or Gemini (moderation, commentary, Ask) · Render (hosting)
+React, TypeScript and Vite (frontend) · Node, Express and ws (backend) · Supabase (auth and Postgres) · Groq or Gemini (moderation, commentary, Ask, summary) · Optional Redis Pub/Sub · Render & Vercel (hosting)
 
 ## How it works
 
-Simulator → save ball in Supabase → broadcast over WebSocket → browser updates.
+Simulator → save ball in Supabase → broadcast over WebSocket (`/ws`, with ping/pong keepalive) → browser updates (`wss://` on HTTPS).
 
 - **Reconnect:** the client sends its last `seq`. The server sends missed balls in order, then live ones.
-- **Scoreboard:** calculated on the server from stored balls. Wides and no-balls don't count towards overs.
-- **Predictions:** the server locks each over and allows one pick per fan per over. 10 points for the right bucket, 3 for an adjacent one.
-- **Chat:** 5 messages per 10 seconds. A word filter and, with an API key, AI moderation block abuse. If the AI fails, the filter still works.
-- **Commentary & Ask the Match:** ball commentary is generated asynchronously once per ball with a plain template fallback; "Ask the match" calculates stats in code and verifies every number in the AI reply against calculated data.
+- **Scoreboard:** calculated on the server from stored balls. Wides and no-balls don't count towards overs; byes and leg-byes increment legal balls without batter runs.
+- **Predictions:** the server locks each over before its first ball and allows one pick per fan per over. 10 points for the right bucket, 3 for an adjacent one.
+- **Chat:** 5 messages per 10 seconds. A word filter and, with an API key, AI moderation block abuse with HTTP 422. If the AI fails, the word filter still works.
+- **Commentary, Summary & Ask:** ball commentary runs asynchronously once per delivery (`COMMENTARY_DAILY_CAP`) with template fallback; "Ask the match" calculates stats in code and verifies numbers against stored balls.
 
 ## Run locally
 
@@ -43,39 +44,85 @@ npm --prefix backend run build
 npm --prefix backend start
 ```
 
-Open http://localhost:4000. Tests: `npm --prefix backend test`
+Open `http://localhost:4000`. Tests: `npm --prefix backend test`
 
 ## Environment variables
 
-`PORT`, `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `SIMULATOR_ENABLED`, and `GROQ_API_KEY` or `GEMINI_API_KEY` (plus optional `GROQ_MODEL`).
+All secrets stay on the backend only (`backend/.env` or Render Environment Variables). Never put any secret in a `VITE_` variable.
 
-Never commit `.env`. Set `SIMULATOR_ENABLED=false` locally while the deployed server uses the same database.
+### Backend env var names
 
-## Deploy on Render
+- `PORT` (injected automatically by Render; defaults to `4000` locally)
+- `SUPABASE_URL`
+- `SUPABASE_ANON_KEY`
+- `SUPABASE_SERVICE_ROLE_KEY` (secret, backend only)
+- `FRONTEND_ORIGIN` (comma-separated browser origins for split Vercel + Render mode; leave unset for single-service mode)
+- `SIMULATOR_ENABLED` (`true` or `false`; set `false` locally if Render shares the same DB)
+- `GROQ_API_KEY`
+- `GEMINI_API_KEY`
+- `GROQ_MODEL`
+- `GEMINI_MODEL`
+- `COMMENTARY_DAILY_CAP`
+- `CRICKET_API_KEY`
+- `CRICKET_API_KEY_FALLBACK`
+- `CRICKET_CACHE_TTL_MS`
+- `REDIS_URL`
 
-- **Build:** `npm --prefix frontend install --include=dev && npm --prefix frontend run build && npm --prefix backend install --include=dev && npm --prefix backend run build`
-- **Start:** `npm --prefix backend start`
-- **Health check:** `/api/health`
+### Frontend env var names (`frontend/.env.example`, split Vercel mode only)
+
+- `VITE_API_BASE_URL` (backend HTTPS URL; leave unset in single-service mode)
+- `VITE_WS_URL` (backend `wss://.../ws` URL; leave unset in single-service mode)
+
+## Deployment options
+
+### Option A: Single service on Render (Frontend + API + WebSocket)
+
+1. Push the repository to GitHub.
+2. In Render: **New + → Web Service** (or use `render.yaml` Blueprint).
+3. Settings:
+   - **Runtime:** Node
+   - **Build Command:** `npm --prefix frontend install --include=dev && npm --prefix frontend run build && npm --prefix backend install --include=dev && npm --prefix backend run build`
+   - **Start Command:** `npm --prefix backend start`
+   - **Health Check Path:** `/api/health`
+4. Add backend env vars (`SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `SIMULATOR_ENABLED=true`, optional AI/Redis/Cricket keys; leave `FRONTEND_ORIGIN` empty).
+
+### Option B: Split deployment (Vercel Frontend + Render Backend)
+
+1. Deploy the backend on Render with the steps above, and set **`FRONTEND_ORIGIN`** to your Vercel URL(s) (comma-separated, no wildcard `*`).
+2. Deploy the frontend on Vercel:
+   - **Framework Preset:** Vite
+   - **Root Directory:** `frontend` (uses `frontend/vercel.json` for SPA refresh routing)
+   - **Build Command:** `npm run build`
+   - **Output Directory:** `dist`
+   - Add frontend env vars `VITE_API_BASE_URL` (`https://<render-service>.onrender.com`) and `VITE_WS_URL` (`wss://<render-service>.onrender.com/ws`), then redeploy Vercel.
+
+## Live URL verification
+
+Verify every route in `REQUIREMENTS.md` against your deployed URL(s):
+
+```bash
+# Single-service mode:
+node scripts/verify-live.mjs https://your-service.onrender.com
+
+# Split Vercel + Render mode:
+node scripts/verify-live.mjs https://your-api.onrender.com --frontend=https://your-app.vercel.app
+```
 
 ## API
 
 | Route | Purpose |
 |---|---|
-| `GET /api/health` | Health check |
-| `POST /api/auth/signup`, `/api/auth/login` | Accounts |
-| `GET /api/matches` | Matches |
+| `GET /api/health` | Health check (`{"status":"ok"}`) |
+| `POST /api/auth/signup`, `/api/auth/login` | Accounts & server-verified roles |
+| `GET /api/matches` | Matches & external feed metadata |
 | `GET /api/matches/:id/balls?since=<seq>` | Balls after `seq` |
-| `WS /ws?matchId=<id>&since=<seq>` | Live feed |
-| `POST /api/matches/:id/predictions` | Predict an over |
+| `GET /api/matches/:id/summary` | Latest grounded innings summary |
+| `WS /ws?matchId=<id>&since=<seq>` | Live feed with ping/pong keepalive |
+| `POST /api/matches/:id/predictions` | Predict next over |
 | `GET /api/matches/:id/leaderboard` | Rankings |
-| `GET`, `POST /api/matches/:id/chat` | Fan chat |
+| `GET`, `POST /api/matches/:id/chat` | Fan chat & AI moderation |
 | `POST /api/matches/:id/ask` | Ask the match |
-| `POST /api/matches/:id/simulate` | Admin only |
-
-## Known limits
-
-- One server instance; the chat rate limit is held in memory.
-- At large scale it would need Redis pub/sub and several instances.
+| `POST /api/matches/:id/simulate` | Admin simulation toggle |
 
 ## AI tools used
 
