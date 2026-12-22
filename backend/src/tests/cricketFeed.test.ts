@@ -471,4 +471,74 @@ describe('Live Cricket API feed (CricAPI / CricketData)', () => {
       await new Promise<void>((resolve) => server.close(() => resolve()))
     }
   })
+
+  it('enforces a hard daily cap well under 100 and resets on the next UTC day without affecting demo match', async () => {
+    let fetchCalls = 0
+    let apiDay = '2026-12-22'
+    let apiHitsToday = 0
+    let fakeNow = Date.UTC(2026, 11, 22, 10, 0, 0)
+
+    const feed = createLiveCricketFeed({
+      apiKey: 'cap-test-key',
+      dailyCap: 2,
+      cacheTtlMs: 1000,
+      minRefreshIntervalMs: 1000,
+      now: () => fakeNow,
+      fetchFn: async () => {
+        fetchCalls += 1
+        const currentDay = new Date(fakeNow).toISOString().slice(0, 10)
+        if (currentDay !== apiDay) {
+          apiDay = currentDay
+          apiHitsToday = 0
+        }
+        apiHitsToday += 1
+        return new Response(
+          JSON.stringify({
+            status: 'success',
+            info: { hitsToday: apiHitsToday, hitsLimit: 100 },
+            data: [
+              {
+                id: 'real-cap-1',
+                ms: 'live',
+                t1: 'India [IND]',
+                t2: 'New Zealand [NZ]',
+                t1s: '120/2 (14.0)',
+                t2s: '',
+                status: 'India batting',
+                series: ' bilateral T20I',
+              },
+            ],
+          }),
+          { status: 200 },
+        )
+      },
+    })
+
+    // First 2 calls succeed (cache TTL 1000ms)
+    const first = await feed.getMatches()
+    assert.equal(first.length, 1)
+    assert.equal(fetchCalls, 1)
+    assert.equal(feed.getMeta().quotaExhausted, undefined)
+
+    fakeNow += 2000
+    await feed.getMatches()
+    assert.equal(fetchCalls, 2)
+    assert.equal(feed.getMeta().quotaExhausted, true)
+    assert.equal(feed.getMeta().stale, true)
+    assert.equal(feed.getMeta().callsToday, 2)
+    assert.equal(feed.getMeta().dailyCap, 2)
+
+    // 3rd call same UTC day must NOT hit CricketData.org
+    fakeNow += 5000
+    const cached = await feed.getMatches({ forceRefresh: true })
+    assert.equal(fetchCalls, 2)
+    assert.equal(cached[0].id, 'real-cap-1')
+
+    // Advancing to next UTC day resets cap cleanly
+    fakeNow = Date.UTC(2026, 11, 23, 0, 5, 0)
+    await feed.getMatches()
+    assert.equal(fetchCalls, 3)
+    assert.equal(feed.getMeta().quotaExhausted, undefined)
+    assert.equal(feed.getMeta().callsToday, 1)
+  })
 })

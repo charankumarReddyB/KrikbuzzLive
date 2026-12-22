@@ -39,6 +39,7 @@ export interface LiveCricketFeedOptions {
   apiKeys?: string[]
   cacheTtlMs?: number
   minRefreshIntervalMs?: number
+  dailyCap?: number
   timeoutMs?: number
   fetchFn?: typeof fetch
   now?: () => number
@@ -275,12 +276,14 @@ export function createLiveCricketFeed({
   apiKeys,
   cacheTtlMs = 180_000,
   minRefreshIntervalMs = 30_000,
+  dailyCap = 80,
   timeoutMs = 12_000,
   fetchFn = fetch,
   now = () => Date.now(),
   endpoint = 'cricScore',
 }: LiveCricketFeedOptions = {}): LiveCricketFeed {
   const path = endpoint === 'currentMatches' ? 'currentMatches' : 'cricScore'
+  const effectiveDailyCap = Math.max(0, Math.min(99, dailyCap))
   const keyList = Array.from(
     new Set([...(apiKeys ?? []), ...(apiKey ? [apiKey] : [])].map((k) => k.trim()).filter(Boolean)),
   )
@@ -298,7 +301,25 @@ export function createLiveCricketFeed({
   let lastError: string | undefined
   let hitsToday: number | undefined
   let hitsLimit: number | undefined
+  let callsDayUtc = new Date(now()).toISOString().slice(0, 10)
+  let callsToday = 0
   let inFlight: Promise<MatchSummary[]> | null = null
+
+  function syncUtcDay(currentMs: number): void {
+    const todayKey = new Date(currentMs).toISOString().slice(0, 10)
+    if (todayKey !== callsDayUtc) {
+      callsDayUtc = todayKey
+      callsToday = 0
+      hitsToday = undefined
+      quotaExhausted = false
+      rateLimited = false
+      lastError = undefined
+      nextAllowedFetchAt = -Infinity
+      for (const slot of keySlots) {
+        slot.cooldownUntil = -Infinity
+      }
+    }
+  }
 
   function isQuotaError(reason: string): boolean {
     return /block|limit|quota|exceed|too many/i.test(reason)
@@ -387,15 +408,25 @@ export function createLiveCricketFeed({
       quotaExhausted = false
       lastError = undefined
 
-      // If this key just reached its daily limit, put THIS slot on cooldown so next poll fails over cleanly.
-      if (typeof hitsToday === 'number' && typeof hitsLimit === 'number' && hitsToday >= hitsLimit) {
-        slot.cooldownUntil = lastSuccessAt + msUntilNextUtcReset(lastSuccessAt)
-        const hasFallbackReady = keySlots.some((s, i) => i !== slotIndex && lastSuccessAt! >= s.cooldownUntil)
+      // If this key reached either the server daily safety cap (<100) or CricketData hitsLimit, cool it down.
+      const keyHitDailyCap =
+        callsToday >= effectiveDailyCap ||
+        (typeof hitsToday === 'number' &&
+          (hitsToday >= effectiveDailyCap || (typeof hitsLimit === 'number' && hitsToday >= hitsLimit)))
+
+      if (keyHitDailyCap) {
+        const exhaustedByApi = typeof hitsToday === 'number' && typeof hitsLimit === 'number' && hitsToday >= hitsLimit
+        if (exhaustedByApi) {
+          slot.cooldownUntil = lastSuccessAt + msUntilNextUtcReset(lastSuccessAt)
+        }
+        const hasFallbackReady =
+          callsToday < effectiveDailyCap &&
+          keySlots.some((s, i) => i !== slotIndex && lastSuccessAt! >= s.cooldownUntil)
         if (!hasFallbackReady) {
           quotaExhausted = true
           rateLimited = true
-          nextAllowedFetchAt = slot.cooldownUntil
-          lastError = `Cricket API quota exhausted (${hitsToday}/${hitsLimit} hits today).`
+          nextAllowedFetchAt = lastSuccessAt + msUntilNextUtcReset(lastSuccessAt)
+          lastError = `Cricket API daily cap reached (${callsToday} local / ${hitsToday ?? '?'} API hits vs cap ${effectiveDailyCap}).`
         } else {
           nextAllowedFetchAt = lastSuccessAt + Math.min(minRefreshIntervalMs, cacheTtlMs)
         }
@@ -416,7 +447,17 @@ export function createLiveCricketFeed({
     if (keySlots.length === 0) return []
 
     const startedAt = now()
+    syncUtcDay(startedAt)
+    if (callsToday >= effectiveDailyCap) {
+      quotaExhausted = true
+      rateLimited = true
+      nextAllowedFetchAt = startedAt + msUntilNextUtcReset(startedAt)
+      lastError = `Cricket API daily cap reached (${callsToday}/${effectiveDailyCap} calls today).`
+      return cachedMatches
+    }
+
     lastFetchAttemptAt = startedAt
+    callsToday += 1
 
     try {
       // Build candidate order starting from activeKeyIndex, skipping keys currently on cooldown.
@@ -503,6 +544,8 @@ export function createLiveCricketFeed({
       stale,
       ...(typeof hitsToday === 'number' ? { hitsToday } : {}),
       ...(typeof hitsLimit === 'number' ? { hitsLimit } : {}),
+      callsToday,
+      dailyCap: effectiveDailyCap,
       ...(rateLimited ? { rateLimited: true } : {}),
       ...(quotaExhausted ? { quotaExhausted: true } : {}),
       ...(lastError ? { error: lastError } : {}),
@@ -513,9 +556,18 @@ export function createLiveCricketFeed({
     async getMatches(options?: { forceRefresh?: boolean }): Promise<MatchSummary[]> {
       if (keySlots.length === 0) return []
       const currentNow = now()
+      syncUtcDay(currentNow)
 
       if (inFlight) {
         return inFlight
+      }
+
+      if (callsToday >= effectiveDailyCap) {
+        quotaExhausted = true
+        rateLimited = true
+        nextAllowedFetchAt = currentNow + msUntilNextUtcReset(currentNow)
+        lastError = `Cricket API daily cap reached (${callsToday}/${effectiveDailyCap} calls today).`
+        return cachedMatches
       }
 
       if (currentNow < nextAllowedFetchAt) {

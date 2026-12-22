@@ -20,6 +20,7 @@ export interface AppConfig {
   cricketApiKey?: string
   cricketApiKeys: string[]
   cricketCacheTtlMs: number
+  cricketDailyCap: number
   frontendOrigins: string[]
   redisUrl?: string
 }
@@ -59,6 +60,12 @@ export function loadConfig(): AppConfig {
     throw new Error(`Invalid CRICKET_CACHE_TTL_MS environment variable: ${rawCacheTtl}`)
   }
 
+  const rawCricketCap = process.env.CRICKET_DAILY_CAP?.trim() || '80'
+  const cricketDailyCap = Number(rawCricketCap)
+  if (!Number.isInteger(cricketDailyCap) || cricketDailyCap < 0 || cricketDailyCap >= 100) {
+    throw new Error(`Invalid CRICKET_DAILY_CAP environment variable (must be 0..99): ${rawCricketCap}`)
+  }
+
   const cricketApiKeys = Array.from(
     new Set(
       [
@@ -85,6 +92,7 @@ export function loadConfig(): AppConfig {
     cricketApiKey: cricketApiKeys[0],
     cricketApiKeys,
     cricketCacheTtlMs,
+    cricketDailyCap,
     frontendOrigins: parseAllowedOrigins(process.env.FRONTEND_ORIGIN),
     redisUrl: process.env.REDIS_URL?.trim() || undefined,
   }

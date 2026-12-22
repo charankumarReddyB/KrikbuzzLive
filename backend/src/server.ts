@@ -31,6 +31,7 @@ const summaryStore = createSupabaseSummaryStore(config)
 const cricketFeed = createLiveCricketFeed({
   apiKeys: config.cricketApiKeys,
   cacheTtlMs: config.cricketCacheTtlMs,
+  dailyCap: config.cricketDailyCap,
 })
 const chatModerator = createChatModerator({
   groqApiKey: config.groqApiKey,

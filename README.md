@@ -20,7 +20,7 @@ A real-time cricket match centre with live scores, predictions, fan chat and AI 
 
 ## Stack
 
-React, TypeScript and Vite (frontend) · Node, Express and ws (backend) · Supabase (auth and Postgres) · Groq or Gemini (moderation, commentary, Ask, summary) · Optional Redis Pub/Sub · Render & Vercel (hosting)
+React, TypeScript and Vite (frontend) · Node, Express and ws (backend) · Supabase (auth and Postgres) · Groq or Gemini (moderation, commentary, Ask, summary) · [CricketData.org](https://cricketdata.org) (optional real international/domestic match summaries) · Optional Redis Pub/Sub · Render & Vercel (hosting)
 
 ## How it works
 
@@ -68,6 +68,7 @@ All secrets stay on the backend only (`backend/.env` or Render Environment Varia
 - `CRICKET_API_KEY`
 - `CRICKET_API_KEY_FALLBACK`
 - `CRICKET_CACHE_TTL_MS`
+- `CRICKET_DAILY_CAP` (default `80`, must stay `< 100` so daily quota is protected)
 - `REDIS_URL`
 
 ### Frontend env var names (`frontend/.env.example`, split Vercel mode only)
@@ -142,6 +143,6 @@ node scripts/ws-load-live.mjs https://krikbuzzlive-bntu.onrender.com --frontend=
 | `POST /api/matches/:id/ask` | Ask the match |
 | `POST /api/matches/:id/simulate` | Admin simulation toggle |
 
-## AI tools used
+## AI tools & data sources used
 
-Figma Make (UI design), Antigravity (development), ChatGPT and Claude (prompts, design changes and review).
+Figma Make (UI design), Antigravity (development), ChatGPT and Claude (prompts, design changes and review). Live international/domestic match summaries provided by [CricketData.org](https://cricketdata.org) (aggregate scores and innings breakdowns only; ball-by-ball (`match_bbb`) is unavailable on this API plan so no balls, AI commentary, or animations are fabricated for external matches).

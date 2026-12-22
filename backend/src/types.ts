@@ -164,6 +164,8 @@ export interface ExternalFeedMeta {
   hasLiveMatches: boolean
   hitsToday?: number
   hitsLimit?: number
+  callsToday?: number
+  dailyCap?: number
   rateLimited?: boolean
   quotaExhausted?: boolean
   stale?: boolean
