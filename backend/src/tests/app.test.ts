@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -339,16 +340,48 @@ describe('Google OAuth start, exchange, and PKCE security', () => {
     assert.equal(okExchange.body.token, 'google-jwt')
     assert.equal(okExchange.body.user.role, 'fan')
 
-    // Real createSupabaseAuthService seals PKCE verifier into encrypted token and rejects tampered tokens
+    // Real createSupabaseAuthService generates RFC 7636 S256 PKCE verifier/challenge, seals verifier, and exchanges code
     const realAuth = createSupabaseAuthService({
       supabaseUrl: 'https://example.supabase.co',
       supabaseAnonKey: 'anon-key',
       supabaseServiceRoleKey: 'service-role-secret-for-unit-test',
     })
     const started = await realAuth.startGoogleOAuth!('https://krikbuzzlivebc.vercel.app/')
-    assert.match(started.url, /^https:\/\/example\.supabase\.co\/auth\/v1\/authorize\?/)
-    assert.match(started.url, /provider=google/)
+    const authUrl = new URL(started.url)
+    assert.equal(authUrl.origin + authUrl.pathname, 'https://example.supabase.co/auth/v1/authorize')
+    assert.equal(authUrl.searchParams.get('provider'), 'google')
+    assert.equal(authUrl.searchParams.get('code_challenge_method'), 's256')
+    const challenge = authUrl.searchParams.get('code_challenge')
+    assert.ok(challenge && challenge.length > 20)
     assert.ok(started.pkceToken.length > 20)
+
+    // Verify PKCE exchange posts matching code_verifier (whose SHA-256 equals code_challenge)
+    const originalFetch = globalThis.fetch
+    let capturedVerifier = ''
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (urlStr === 'https://example.supabase.co/auth/v1/token?grant_type=pkce') {
+        const parsedBody = JSON.parse(String(init?.body ?? '{}')) as { auth_code?: string; code_verifier?: string }
+        assert.equal(parsedBody.auth_code, 'live-auth-code')
+        capturedVerifier = parsedBody.code_verifier ?? ''
+        return new Response(JSON.stringify({ error_description: 'Mocked invalid code' }), {
+          status: 400,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      return originalFetch(input, init)
+    }) as typeof fetch
+
+    try {
+      await assert.rejects(
+        () => realAuth.exchangeGoogleOAuth!({ code: 'live-auth-code', pkceToken: started.pkceToken }),
+        /Mocked invalid code/,
+      )
+      assert.ok(capturedVerifier.length >= 32)
+      assert.equal(crypto.createHash('sha256').update(capturedVerifier).digest('base64url'), challenge)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
 
     await assert.rejects(
       () => realAuth.exchangeGoogleOAuth!({ code: 'abc', pkceToken: `${started.pkceToken}tampered` }),

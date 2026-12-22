@@ -47,21 +47,21 @@ function isDuplicateEmailError(message: string, status?: number): boolean {
 const PKCE_TTL_MS = 10 * 60_000
 
 interface SealedPkcePayload {
-  entries: Array<[string, string]>
+  codeVerifier: string
   exp: number
 }
 
-function sealPkceEntries(entries: Array<[string, string]>, secret: string): string {
+function sealPkceVerifier(codeVerifier: string, secret: string): string {
   const key = crypto.createHash('sha256').update(secret).digest()
   const iv = crypto.randomBytes(12)
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv)
-  const payload: SealedPkcePayload = { entries, exp: Date.now() + PKCE_TTL_MS }
+  const payload: SealedPkcePayload = { codeVerifier, exp: Date.now() + PKCE_TTL_MS }
   const encrypted = Buffer.concat([cipher.update(JSON.stringify(payload), 'utf8'), cipher.final()])
   const tag = cipher.getAuthTag()
   return Buffer.concat([iv, tag, encrypted]).toString('base64url')
 }
 
-function unsealPkceEntries(token: string, secret: string): Array<[string, string]> {
+function unsealPkceVerifier(token: string, secret: string): string {
   let raw: Buffer
   try {
     raw = Buffer.from(token, 'base64url')
@@ -84,10 +84,16 @@ function unsealPkceEntries(token: string, secret: string): Array<[string, string
     throw new AppError(400, 'Google OAuth session expired or invalid. Please try again.')
   }
 
-  if (!parsed || typeof parsed.exp !== 'number' || parsed.exp < Date.now() || !Array.isArray(parsed.entries)) {
+  if (
+    !parsed ||
+    typeof parsed.exp !== 'number' ||
+    parsed.exp < Date.now() ||
+    typeof parsed.codeVerifier !== 'string' ||
+    parsed.codeVerifier.length < 32
+  ) {
     throw new AppError(400, 'Google OAuth session expired. Please try signing in again.')
   }
-  return parsed.entries
+  return parsed.codeVerifier
 }
 
 function extractOAuthName(email: string, userMetadata: Record<string, unknown> | undefined): string {
@@ -110,28 +116,6 @@ export function createSupabaseAuthService(config: SupabaseConfig): AuthService {
   // Create a fresh stateless anon client per auth operation so sessions never leak across requests.
   const createAuthClient = (): SupabaseClient =>
     createClient(config.supabaseUrl, config.supabaseAnonKey, CLIENT_AUTH_OPTIONS)
-
-  const createPkceClient = (seedEntries: Array<[string, string]> = []): { client: SupabaseClient; storage: Map<string, string> } => {
-    const storage = new Map<string, string>(seedEntries)
-    const client = createClient(config.supabaseUrl, config.supabaseAnonKey, {
-      auth: {
-        flowType: 'pkce',
-        persistSession: false,
-        autoRefreshToken: false,
-        detectSessionInUrl: false,
-        storage: {
-          getItem: (k: string) => storage.get(k) ?? null,
-          setItem: (k: string, v: string) => {
-            storage.set(k, v)
-          },
-          removeItem: (k: string) => {
-            storage.delete(k)
-          },
-        },
-      },
-    })
-    return { client, storage }
-  }
 
   async function readProfile(userId: string): Promise<ProfileRow | null> {
     const { data, error } = await adminClient
@@ -251,45 +235,62 @@ export function createSupabaseAuthService(config: SupabaseConfig): AuthService {
     },
 
     async startGoogleOAuth(redirectTo: string): Promise<GoogleOAuthStartResult> {
-      const { client, storage } = createPkceClient()
-      const { data, error } = await client.auth.signInWithOAuth({
-        provider: 'google',
-        options: {
-          redirectTo,
-          skipBrowserRedirect: true,
-        },
-      })
+      const codeVerifier = crypto.randomBytes(48).toString('base64url')
+      const codeChallenge = crypto.createHash('sha256').update(codeVerifier).digest('base64url')
+      const base = config.supabaseUrl.replace(/\/$/, '')
+      const url = new URL(`${base}/auth/v1/authorize`)
+      url.searchParams.set('provider', 'google')
+      url.searchParams.set('redirect_to', redirectTo)
+      url.searchParams.set('code_challenge', codeChallenge)
+      url.searchParams.set('code_challenge_method', 's256')
 
-      if (error || !data?.url) {
-        console.error('Failed to start Google OAuth:', error?.message ?? 'No authorization URL returned')
-        throw new AppError(502, error?.message || 'Unable to start Google sign-in.')
-      }
-
-      const pkceToken = sealPkceEntries(Array.from(storage.entries()), config.supabaseServiceRoleKey)
-      return { url: data.url, pkceToken }
+      const pkceToken = sealPkceVerifier(codeVerifier, config.supabaseServiceRoleKey)
+      return { url: url.toString(), pkceToken }
     },
 
-    async exchangeGoogleOAuth({ code, pkceToken, flowId }: GoogleOAuthExchangeInput): Promise<AuthResult> {
-      const entries = unsealPkceEntries(pkceToken, config.supabaseServiceRoleKey)
-      const { client } = createPkceClient(entries)
-      const { data, error } = await client.auth.exchangeCodeForSession(
-        code,
-        flowId ? ({ flowId } as unknown as Parameters<typeof client.auth.exchangeCodeForSession>[1]) : undefined,
-      )
+    async exchangeGoogleOAuth({ code, pkceToken }: GoogleOAuthExchangeInput): Promise<AuthResult> {
+      const codeVerifier = unsealPkceVerifier(pkceToken, config.supabaseServiceRoleKey)
+      const base = config.supabaseUrl.replace(/\/$/, '')
 
-      if (error || !data.session?.access_token || !data.user) {
-        throw new AppError(401, error?.message || 'Google sign-in could not be verified.')
+      const tokenRes = await fetch(`${base}/auth/v1/token?grant_type=pkce`, {
+        method: 'POST',
+        headers: {
+          apikey: config.supabaseAnonKey,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          auth_code: code,
+          code_verifier: codeVerifier,
+        }),
+      })
+
+      const tokenPayload = (await tokenRes.json().catch(() => null)) as {
+        access_token?: string
+        error?: string
+        error_description?: string
+        msg?: string
+        user?: {
+          id?: string
+          email?: string
+          user_metadata?: Record<string, unknown>
+        }
+      } | null
+
+      if (!tokenRes.ok || !tokenPayload?.access_token || !tokenPayload.user?.id) {
+        const message =
+          tokenPayload?.error_description ||
+          tokenPayload?.msg ||
+          tokenPayload?.error ||
+          'Google sign-in could not be verified.'
+        throw new AppError(401, message)
       }
 
-      const userId = data.user.id
-      const email = data.user.email ?? ''
+      const userId = tokenPayload.user.id
+      const email = tokenPayload.user.email ?? ''
       let profile = await readProfile(userId)
 
       if (!profile) {
-        const displayName = extractOAuthName(
-          email,
-          (data.user.user_metadata ?? undefined) as Record<string, unknown> | undefined,
-        )
+        const displayName = extractOAuthName(email, tokenPayload.user.user_metadata)
         const { error: insertError } = await adminClient.from('profiles').insert({
           id: userId,
           name: displayName,
@@ -311,7 +312,7 @@ export function createSupabaseAuthService(config: SupabaseConfig): AuthService {
       }
 
       return {
-        token: data.session.access_token,
+        token: tokenPayload.access_token,
         user: {
           id: profile.id,
           email,
