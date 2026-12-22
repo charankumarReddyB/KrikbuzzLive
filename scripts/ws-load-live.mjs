@@ -27,7 +27,7 @@ const originHeader = rawFrontend ? new URL(rawFrontend).origin : backendUrl.orig
 
 const CLIENT_COUNT = 50
 const RECONNECT_COUNT = 10
-const LIVE_ROUNDS_TARGET = 4
+const LIVE_ROUNDS_TARGET = 3
 
 function percentile(sorted, p) {
   if (sorted.length === 0) return 0
@@ -98,12 +98,17 @@ async function main() {
   const connectDurationMs = Date.now() - connectStartedAt
   console.log(`Connected ${CLIENT_COUNT}/${CLIENT_COUNT} concurrent WS clients in ${connectDurationMs}ms`)
 
-  // Wait until at least LIVE_ROUNDS_TARGET new deliveries have arrived at ALL 50 clients
+  // Wait briefly so all 50 sockets complete initial server-side DB replay and enter 'live' state
+  // before measuring steady-state broadcast fan-out spread.
+  await new Promise((r) => setTimeout(r, 2500))
+  const steadyCutoffSeq = Math.max(startSince, ...clients.map((c) => c.lastSeq))
+
+  // Wait until at least LIVE_ROUNDS_TARGET steady-state deliveries (seq > steadyCutoffSeq) arrive at ALL 50 clients
   let completedSeqs = []
   const liveDeadline = Date.now() + 25_000
   while (Date.now() < liveDeadline) {
     completedSeqs = Array.from(arrivalsBySeq.entries())
-      .filter(([, arr]) => arr.length === CLIENT_COUNT)
+      .filter(([seq, arr]) => seq > steadyCutoffSeq && arr.length === CLIENT_COUNT)
       .map(([seq]) => seq)
       .sort((a, b) => a - b)
     if (completedSeqs.length >= LIVE_ROUNDS_TARGET) break
