@@ -326,9 +326,27 @@ export function Ask({ token, isOnline = true, wsStatus }: { token: string | null
   </section>
 }
 
-export function Auth({ mode, onLogin, isOnline = true }: { mode: 'login' | 'signup'; onLogin: (profile: Profile, token: string, remember: boolean) => void; isOnline?: boolean }) {
+export const OAUTH_PKCE_KEY = 'krikbuzz-google-pkce'
+
+export function Auth({
+  mode,
+  onLogin,
+  isOnline = true,
+  oauthBusy = false,
+  oauthError = '',
+  onClearOAuthError,
+}: {
+  mode: 'login' | 'signup'
+  onLogin: (profile: Profile, token: string, remember: boolean) => void
+  isOnline?: boolean
+  oauthBusy?: boolean
+  oauthError?: string
+  onClearOAuthError?: () => void
+}) {
   const [show, setShow] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [googleBusy, setGoogleBusy] = useState(false)
+  const [rememberPick, setRememberPick] = useState(true)
   const [error, setError] = useState('')
   const mounted = useRef(true)
   useEffect(() => {
@@ -336,9 +354,33 @@ export function Auth({ mode, onLogin, isOnline = true }: { mode: 'login' | 'sign
     return () => { mounted.current = false }
   }, [])
   const signup = mode === 'signup'
+  const working = busy || googleBusy || oauthBusy
+  const activeError = error || oauthError
+
+  async function continueWithGoogle() {
+    if (!isOnline || working) return
+    onClearOAuthError?.()
+    setError('')
+    setGoogleBusy(true)
+    try {
+      const redirectTo = `${window.location.origin}${window.location.pathname}`
+      const res = await api.googleStart(redirectTo)
+      try {
+        sessionStorage.setItem(OAUTH_PKCE_KEY, JSON.stringify({ pkceToken: res.pkceToken, remember: signup ? true : rememberPick }))
+      } catch { /* Proceed cleanly even if sessionStorage is restricted. */ }
+      window.location.assign(res.url)
+    } catch (err) {
+      if (mounted.current) {
+        setError(err instanceof Error ? err.message : 'Unable to start Google sign-in.')
+        setGoogleBusy(false)
+      }
+    }
+  }
+
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
-    if (!isOnline || busy) return
+    if (!isOnline || working) return
+    onClearOAuthError?.()
     const form = new FormData(e.currentTarget)
     const name = String(form.get('name') ?? '').trim()
     const email = String(form.get('email') ?? '').trim()
@@ -359,18 +401,26 @@ export function Auth({ mode, onLogin, isOnline = true }: { mode: 'login' | 'sign
       if (mounted.current) setBusy(false)
     }
   }
-  return <div className="mx-auto max-w-md"><PageTitle title={signup ? 'Create account' : 'Sign in'} eyebrow="Krikbuzz Live · Account" description={signup ? 'Create your fan account to sign in to Krikbuzz Live.' : 'Sign in with your email and password.'}/>
-    <form className={`${panel} space-y-4 p-5`} onSubmit={submit} aria-describedby={error ? 'auth-form-error' : undefined}>
+  return <div className="mx-auto max-w-md"><PageTitle title={signup ? 'Create account' : 'Sign in'} eyebrow="Krikbuzz Live · Account" description={signup ? 'Create your fan account to sign in to Krikbuzz Live.' : 'Sign in with Google or your email and password.'}/>
+    <div className={`${panel} space-y-4 p-5`}>
       <StatusNotice isOnline={isOnline} offlineText="You are offline. Reconnect to sign in or create an account."/>
-      {signup && <label className="block space-y-1"><span className="font-semibold">Full name</span><input className={field} name="name" autoComplete="name" required maxLength={50} disabled={busy || !isOnline}/></label>}
-      <label className="block space-y-1"><span className="font-semibold">Email</span><input className={field} type="email" name="email" placeholder="fan@example.com" required autoComplete="email" disabled={busy || !isOnline}/></label>
-      <div><label className="block space-y-1"><span className="font-semibold">Password</span><input className={field} type={show ? 'text' : 'password'} name="password" autoComplete={signup ? 'new-password' : 'current-password'} required minLength={8} disabled={busy || !isOnline}/></label><button type="button" aria-pressed={show} className="min-h-11 font-semibold text-accent hover:underline" onClick={() => setShow(!show)}>{show ? 'Hide password' : 'Show password'}</button></div>
-      {signup && <label className="block space-y-1"><span className="font-semibold">Confirm password</span><input className={field} type={show ? 'text' : 'password'} name="confirm" required autoComplete="new-password" disabled={busy || !isOnline}/></label>}
-      {signup ? <label className="flex min-h-11 items-center gap-2"><input type="checkbox" name="terms" className="size-4 accent-accent" required disabled={busy || !isOnline}/> I accept the terms to create an account.</label> : <label className="flex min-h-11 items-center gap-2"><input type="checkbox" name="remember" className="size-4 accent-accent" disabled={busy || !isOnline}/> Remember in this tab</label>}
-      {error && <p id="auth-form-error" role="alert" className="text-wicket">{error}</p>}
-      <button className={`${primary} w-full`} disabled={busy || !isOnline}>{busy ? 'Working…' : signup ? 'Create account' : 'Sign in'}</button>
-      <a href={signup ? '#/login' : '#/signup'} className="inline-flex min-h-11 items-center font-semibold text-accent hover:underline">{signup ? 'Back to sign in' : 'Create an account'}</a>
-    </form></div>
+      {oauthBusy && <p role="status" aria-live="polite" className="rounded-lg border border-accent/40 bg-[#233321] px-3 py-2 text-sm font-semibold text-accent">Completing Google sign-in…</p>}
+      <button type="button" onClick={continueWithGoogle} disabled={working || !isOnline} className={`${secondary} w-full border-[#6d4877] bg-raised text-ink hover:border-accent`}>
+        <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" className="shrink-0"><path fill="#EA4335" d="M12 10.2v3.9h5.5c-.2 1.3-1.5 3.8-5.5 3.8-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.9 1.5l2.7-2.6C16.9 3.2 14.7 2.3 12 2.3 6.6 2.3 2.3 6.6 2.3 12s4.3 9.7 9.7 9.7c5.6 0 9.3-3.9 9.3-9.5 0-.6-.1-1.1-.2-1.6H12z"/><path fill="#4285F4" d="M21.1 10.6H12v3.5h5.2c-.3 1.4-1.2 2.6-2.6 3.3l3.1 2.4c1.8-1.7 3.4-4.2 3.4-9.2z"/><path fill="#FBBC05" d="M5.9 14.2c-.2-.7-.4-1.4-.4-2.2s.1-1.5.4-2.2L2.8 7.4C2.1 8.8 1.7 10.3 1.7 12s.4 3.2 1.1 4.6l3.1-2.4z"/><path fill="#34A853" d="M12 21.7c2.7 0 5-.9 6.6-2.4l-3.1-2.4c-.9.6-2 .9-3.5.9-2.7 0-4.9-1.8-5.7-4.2l-3.1 2.4c1.6 3.4 5 5.7 8.8 5.7z"/></svg>
+        {googleBusy ? 'Redirecting to Google…' : oauthBusy ? 'Completing Google sign-in…' : 'Continue with Google'}
+      </button>
+      <div className="flex items-center gap-3 text-xs font-semibold tracking-wider text-muted uppercase"><span className="h-px flex-1 bg-line"/><span>or with email</span><span className="h-px flex-1 bg-line"/></div>
+      <form className="space-y-4" onSubmit={submit} aria-describedby={activeError ? 'auth-form-error' : undefined}>
+        {signup && <label className="block space-y-1"><span className="font-semibold">Full name</span><input className={field} name="name" autoComplete="name" required maxLength={50} disabled={working || !isOnline}/></label>}
+        <label className="block space-y-1"><span className="font-semibold">Email</span><input className={field} type="email" name="email" placeholder="fan@example.com" required autoComplete="email" disabled={working || !isOnline}/></label>
+        <div><label className="block space-y-1"><span className="font-semibold">Password</span><input className={field} type={show ? 'text' : 'password'} name="password" autoComplete={signup ? 'new-password' : 'current-password'} required minLength={8} disabled={working || !isOnline}/></label><button type="button" aria-pressed={show} className="min-h-11 font-semibold text-accent hover:underline" onClick={() => setShow(!show)}>{show ? 'Hide password' : 'Show password'}</button></div>
+        {signup && <label className="block space-y-1"><span className="font-semibold">Confirm password</span><input className={field} type={show ? 'text' : 'password'} name="confirm" required autoComplete="new-password" disabled={working || !isOnline}/></label>}
+        {signup ? <label className="flex min-h-11 items-center gap-2"><input type="checkbox" name="terms" className="size-4 accent-accent" required disabled={working || !isOnline}/> I accept the terms to create an account.</label> : <label className="flex min-h-11 items-center gap-2"><input type="checkbox" name="remember" checked={rememberPick} onChange={(e) => setRememberPick(e.target.checked)} className="size-4 accent-accent" disabled={working || !isOnline}/> Remember in this tab</label>}
+        {activeError && <p id="auth-form-error" role="alert" className="text-wicket">{activeError}</p>}
+        <button className={`${primary} w-full`} disabled={working || !isOnline}>{busy ? 'Working…' : signup ? 'Create account' : 'Sign in'}</button>
+        <a href={signup ? '#/login' : '#/signup'} className="inline-flex min-h-11 items-center font-semibold text-accent hover:underline">{signup ? 'Back to sign in' : 'Create an account'}</a>
+      </form>
+    </div></div>
 }
 
 export function Admin({

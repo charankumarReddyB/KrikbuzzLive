@@ -98,7 +98,7 @@ export function createApp({
     res.status(200).json({ status: 'ok' })
   })
 
-  app.use('/api/auth', createAuthRouter(authService))
+  app.use('/api/auth', createAuthRouter(authService, allowedOrigins))
   app.use(
     '/api/matches',
     createMatchesRouter({

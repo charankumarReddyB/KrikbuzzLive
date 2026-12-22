@@ -6,6 +6,7 @@ import { after, before, describe, it } from 'node:test'
 import request from 'supertest'
 import { createApp } from '../app.js'
 import { createRequireAuth, requireRole } from '../middleware/auth.js'
+import { createSupabaseAuthService } from '../supabase.js'
 import { AppError, type AuthService, type AuthUser, type LoginInput, type SignupInput } from '../types.js'
 
 function createFakeAuthService() {
@@ -273,5 +274,85 @@ describe('auth middleware unit tests', () => {
 
     assert.equal(nextCalled, true)
     assert.deepEqual(req.user, user)
+  })
+})
+
+describe('Google OAuth start, exchange, and PKCE security', () => {
+  it('validates redirectTo origins, returns OAuth start URL, exchanges code, and rejects tampered PKCE tokens', async () => {
+    const oauthUser: AuthUser = {
+      id: 'google-u-1',
+      email: 'google.fan@example.com',
+      name: 'Google Fan',
+      role: 'fan',
+    }
+    const stubAuth: AuthService = {
+      async signup() {
+        throw new Error('unused')
+      },
+      async login() {
+        throw new Error('unused')
+      },
+      async verifyToken(tok) {
+        return tok === 'google-jwt' ? oauthUser : null
+      },
+      async startGoogleOAuth(redirectTo) {
+        return { url: `https://accounts.example.test/auth?redirect_to=${encodeURIComponent(redirectTo)}`, pkceToken: 'sealed-pkce' }
+      },
+      async exchangeGoogleOAuth({ code, pkceToken }) {
+        if (code !== 'good-code' || pkceToken !== 'sealed-pkce') {
+          throw new AppError(401, 'Invalid Google code')
+        }
+        return { token: 'google-jwt', user: oauthUser }
+      },
+    }
+
+    const app = createApp({
+      authService: stubAuth,
+      allowedOrigins: ['https://krikbuzzlivebc.vercel.app'],
+    })
+
+    const badUrl = await request(app).post('/api/auth/google/start').send({ redirectTo: 'not-a-url' })
+    assert.equal(badUrl.status, 400)
+
+    const evilRedirect = await request(app)
+      .post('/api/auth/google/start')
+      .set('Origin', 'https://krikbuzzlivebc.vercel.app')
+      .send({ redirectTo: 'https://evil-phishing.example.com/' })
+    assert.equal(evilRedirect.status, 403)
+
+    const okStart = await request(app)
+      .post('/api/auth/google/start')
+      .set('Origin', 'https://krikbuzzlivebc.vercel.app')
+      .send({ redirectTo: 'https://krikbuzzlivebc.vercel.app/' })
+    assert.equal(okStart.status, 200)
+    assert.equal(okStart.body.pkceToken, 'sealed-pkce')
+    assert.match(okStart.body.url, /accounts\.example\.test/)
+
+    const missingCode = await request(app).post('/api/auth/google/exchange').send({ pkceToken: 'sealed-pkce' })
+    assert.equal(missingCode.status, 400)
+
+    const okExchange = await request(app)
+      .post('/api/auth/google/exchange')
+      .set('Origin', 'https://krikbuzzlivebc.vercel.app')
+      .send({ code: 'good-code', pkceToken: 'sealed-pkce' })
+    assert.equal(okExchange.status, 200)
+    assert.equal(okExchange.body.token, 'google-jwt')
+    assert.equal(okExchange.body.user.role, 'fan')
+
+    // Real createSupabaseAuthService seals PKCE verifier into encrypted token and rejects tampered tokens
+    const realAuth = createSupabaseAuthService({
+      supabaseUrl: 'https://example.supabase.co',
+      supabaseAnonKey: 'anon-key',
+      supabaseServiceRoleKey: 'service-role-secret-for-unit-test',
+    })
+    const started = await realAuth.startGoogleOAuth!('https://krikbuzzlivebc.vercel.app/')
+    assert.match(started.url, /^https:\/\/example\.supabase\.co\/auth\/v1\/authorize\?/)
+    assert.match(started.url, /provider=google/)
+    assert.ok(started.pkceToken.length > 20)
+
+    await assert.rejects(
+      () => realAuth.exchangeGoogleOAuth!({ code: 'abc', pkceToken: `${started.pkceToken}tampered` }),
+      /expired or invalid/i,
+    )
   })
 })

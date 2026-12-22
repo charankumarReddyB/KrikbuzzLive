@@ -6,6 +6,7 @@ const match = (id: string) => `/api/matches/${encodeURIComponent(id)}`
 export type UserRole = 'fan' | 'admin'
 export type AuthUser = { id: string; email: string; name: string; role: UserRole }
 export type AuthResponse = { token: string; user: AuthUser }
+export type GoogleStartResponse = { url: string; pkceToken: string }
 export type HealthResponse = { status: string }
 
 export type TeamCode = 'IND' | 'AUS' | 'ENG' | 'SA' | 'NZ' | 'PAK' | 'SL' | 'WI'
@@ -267,6 +268,9 @@ export const api = {
   health: (signal?: AbortSignal) => request<HealthResponse>('/api/health', undefined, undefined, signal),
   signup: (name: string, email: string, password: string) => request<AuthResponse>('/api/auth/signup', { name, email, password }),
   login: (email: string, password: string) => request<AuthResponse>('/api/auth/login', { email, password }),
+  googleStart: (redirectTo: string) => request<GoogleStartResponse>('/api/auth/google/start', { redirectTo }),
+  googleExchange: (code: string, pkceToken: string, flowId?: string) =>
+    request<AuthResponse>('/api/auth/google/exchange', { code, pkceToken, ...(flowId ? { flowId } : {}) }),
   matches: (signal?: AbortSignal, refresh = false) =>
     request<MatchesResponse>(refresh ? '/api/matches?refresh=1' : '/api/matches', undefined, undefined, signal),
   summary: (id: string, signal?: AbortSignal) => request<SummaryResponse>(`${match(id)}/summary`, undefined, undefined, signal),

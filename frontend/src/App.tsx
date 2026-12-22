@@ -1,11 +1,11 @@
 import LivePanel from './LivePanel'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { teams, type Team } from './demo'
-import { api, type AuthUser, type BallEvent, type ChatMessageItem, type CommentaryUsage, type ExternalFeedMeta, type InningsSummaryItem, type MatchSummary, type PredictionBucket, type PredictionRecord, type ScoreboardSnapshot } from './services'
+import { api, type AuthResponse, type AuthUser, type BallEvent, type ChatMessageItem, type CommentaryUsage, type ExternalFeedMeta, type InningsSummaryItem, type MatchSummary, type PredictionBucket, type PredictionRecord, type ScoreboardSnapshot } from './services'
 import { deriveMatchFeedBadge, useLiveMatch, type UiFeedBadge, type WsStatus } from './useLiveMatch'
 import { usePredictions } from './usePredictions'
 import { useFanChat } from './useFanChat'
-import { Analysis, Ask, Auth, Admin, FanZone, Leaderboard, Prediction, Scorecard, Commentary, type Profile } from './Screens'
+import { Analysis, Ask, Auth, Admin, FanZone, Leaderboard, OAUTH_PKCE_KEY, Prediction, Scorecard, Commentary, type Profile } from './Screens'
 
 const paths: Record<string, ReactNode> = {
   home: <><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/><path d="M9 21v-7h6v7"/></>,
@@ -273,6 +273,7 @@ function Summary({ scoreboard, inningsSummary, loading, error, isOnline, wsStatu
 
 type AuthSession = { profile: Profile; token: string }
 const SESSION_KEY = 'krikbuzz-auth-session'
+const oauthExchanges = new Map<string, Promise<AuthResponse>>()
 
 function readStoredSession(): AuthSession | null {
   try {
@@ -300,6 +301,8 @@ export default function App() {
   const [collapsed, setCollapsed] = useState(false)
   const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true))
   const [session, setSession] = useState<AuthSession | null>(readStoredSession)
+  const [oauthBusy, setOauthBusy] = useState(false)
+  const [oauthError, setOauthError] = useState('')
   const profile = session?.profile ?? null
   useEffect(() => {
     const updateOnline = () => setIsOnline(navigator.onLine)
@@ -318,6 +321,65 @@ export default function App() {
     } catch { /* In-memory session still works when storage is unavailable. */ }
     setSession(next)
   }
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const oauthErr = params.get('error_description') || params.get('error')
+    const code = params.get('code')?.trim()
+    const flowId = params.get('flow_id')?.trim() || undefined
+    if (!oauthErr && !code) return
+
+    window.history.replaceState({}, '', `${window.location.pathname}#/login`)
+    setRoute('login')
+
+    if (oauthErr) {
+      setOauthError(oauthErr)
+      try { sessionStorage.removeItem(OAUTH_PKCE_KEY) } catch { /* ignore */ }
+      return
+    }
+
+    if (!code) return
+    let pkceToken = ''
+    let remember = true
+    try {
+      const saved = sessionStorage.getItem(OAUTH_PKCE_KEY)
+      sessionStorage.removeItem(OAUTH_PKCE_KEY)
+      if (saved) {
+        const parsed = JSON.parse(saved) as { pkceToken?: string; remember?: boolean }
+        pkceToken = typeof parsed.pkceToken === 'string' ? parsed.pkceToken : ''
+        if (typeof parsed.remember === 'boolean') remember = parsed.remember
+      }
+    } catch { /* ignore */ }
+
+    if (!pkceToken && !oauthExchanges.has(code)) {
+      setOauthError('Google sign-in session expired or was started in another tab. Please try again.')
+      return
+    }
+
+    let cancelled = false
+    setOauthBusy(true)
+    setOauthError('')
+    let pending = oauthExchanges.get(code)
+    if (!pending) {
+      pending = api.googleExchange(code, pkceToken, flowId)
+      oauthExchanges.set(code, pending)
+    }
+    pending
+      .then((res) => {
+        if (cancelled) return
+        updateSession({ profile: res.user, token: res.token }, remember)
+        window.location.hash = go('profile')
+      })
+      .catch((err) => {
+        if (cancelled) return
+        setOauthError(err instanceof Error ? err.message : 'Google sign-in failed. Please try again.')
+      })
+      .finally(() => {
+        if (!cancelled) setOauthBusy(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
   const content = useRef<HTMLElement>(null)
   useEffect(() => {
     const change = () => { const next = window.location.hash.slice(2) || 'match/demo/overview'; setRoute(next); window.scrollTo(0, 0); content.current?.focus({ preventScroll: true }) }
@@ -388,7 +450,7 @@ export default function App() {
         {page === 'leaderboard' && <><PageTitle title="Leaderboard" eyebrow="Community" description="Live rankings updated as each over settles."/><Leaderboard state={predictions} isOnline={isOnline} wsStatus={live.wsStatus}/></>}
         {page === 'fans' && <><PageTitle title="Fan Zone" eyebrow="Community" description="Live match discussion · India vs Australia"/><FanZone state={fanChat} isAuthenticated={!!session} isOnline={isOnline} wsStatus={live.wsStatus}/></>}
         {page === 'ask' && <><PageTitle title="Ask the Match" eyebrow="Krikbuzz intelligence" description="Ask about the current live match cycle."/><Ask token={session?.token ?? null} isOnline={isOnline} wsStatus={live.wsStatus}/></>}
-        {(page === 'login' || page === 'signup') && <Auth key={page} mode={page} isOnline={isOnline} onLogin={(p, token, remember) => { updateSession({ profile: p, token }, remember); window.location.hash = go('profile') }}/>}
+        {(page === 'login' || page === 'signup') && <Auth key={page} mode={page} isOnline={isOnline} oauthBusy={oauthBusy} oauthError={oauthError} onClearOAuthError={() => setOauthError('')} onLogin={(p, token, remember) => { updateSession({ profile: p, token }, remember); window.location.hash = go('profile') }}/>}
         {page === 'profile' && <><PageTitle title="My Profile" eyebrow="Account" description={profile ? 'Your signed-in Krikbuzz Live account.' : 'Sign in or create an account.'}/><div className={`${panel} max-w-xl p-5`}><div className="flex items-center gap-3"><Avatar name={profile?.name}/><div><h2 className="text-lg font-bold">{profile?.name ?? 'Guest viewer'}</h2><p className="break-words text-muted">{profile ? `${profile.role === 'admin' ? 'Admin' : 'Fan'} · ${profile.email}` : 'Not signed in'}</p></div></div>{!isOnline && <p role="status" className="mt-3 rounded-lg border border-[#6e5624] bg-[#453719] px-3 py-2 text-sm font-semibold text-[#ffe094]">You are offline. Account actions require a connection.</p>}<p className="my-4 text-muted">{profile ? 'Your role is verified on the server from your profile record.' : 'Create a fan account or sign in to authenticate with the backend.'}</p><div className="flex flex-wrap gap-2">{profile ? <button type="button" className={secondary} onClick={() => updateSession(null)}><Icon name="logout"/> Sign out</button> : <><a className={primary} href={go('login')}>Sign in</a><a className={secondary} href={go('signup')}>Sign up</a></>}<a className={secondary} href={go('admin')}>Admin console</a></div></div></>}
         {page === 'admin' && <Admin matches={live.matches} balls={live.balls} commentaryUsage={live.commentaryUsage} token={session?.token ?? null} role={profile?.role ?? null} loading={live.loading} error={live.error} isOnline={isOnline} wsStatus={live.wsStatus} onRetry={live.manualRefresh}/>}
         {!['match', 'home', 'upcoming', 'results', 'predict', 'leaderboard', 'fans', 'ask', 'login', 'signup', 'profile', 'admin'].includes(page) && <Empty title="Page not found"><a href={go('home')} className="text-accent underline">Return home</a>.</Empty>}

@@ -23,10 +23,23 @@ export interface LoginInput {
   password: string
 }
 
+export interface GoogleOAuthStartResult {
+  url: string
+  pkceToken: string
+}
+
+export interface GoogleOAuthExchangeInput {
+  code: string
+  pkceToken: string
+  flowId?: string
+}
+
 export interface AuthService {
   signup(input: SignupInput): Promise<AuthResult>
   login(input: LoginInput): Promise<AuthResult>
   verifyToken(token: string): Promise<AuthUser | null>
+  startGoogleOAuth?(redirectTo: string): Promise<GoogleOAuthStartResult>
+  exchangeGoogleOAuth?(input: GoogleOAuthExchangeInput): Promise<AuthResult>
 }
 
 export type TeamCode = 'IND' | 'AUS' | 'ENG' | 'SA' | 'NZ' | 'PAK' | 'SL' | 'WI'
