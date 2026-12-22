@@ -100,7 +100,7 @@ const simulator = config.simulatorEnabled
   ? createMatchSimulator({
       ballStore,
       matchId: DEMO_MATCH_ID,
-      intervalMs: 2500,
+      intervalMs: 2900,
       deferCommentary: true,
       producerLock: {
         kind: 'supabase',

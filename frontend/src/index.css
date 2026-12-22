@@ -51,11 +51,11 @@
 
 .pitch-ball-in {
   offset-rotate: 0deg;
-  animation: pitch-in .34s cubic-bezier(.3, .1, .8, .6) both;
+  animation: pitch-in .28s cubic-bezier(.3, .1, .8, .6) both;
 }
 .pitch-trail-in {
   stroke-dasharray: 1;
-  animation: draw-fade .45s ease-out both;
+  animation: draw-fade .38s ease-out both;
 }
 .bat-swing-six,
 .bat-swing-four,
@@ -70,66 +70,66 @@
   transform-origin: 0 0;
 }
 .bat-swing-six {
-  animation: bat-six .75s cubic-bezier(.2, .85, .3, 1) both;
+  animation: bat-six .62s cubic-bezier(.2, .85, .3, 1) both;
 }
 .bat-swing-four {
-  animation: bat-four .7s cubic-bezier(.2, .85, .3, 1) both;
+  animation: bat-four .58s cubic-bezier(.2, .85, .3, 1) both;
 }
 .bat-swing-nudge {
-  animation: bat-nudge .55s ease-out both;
+  animation: bat-nudge .45s ease-out both;
 }
 .bat-swing-defend {
-  animation: bat-defend .6s ease-out both;
+  animation: bat-defend .48s ease-out both;
 }
 .impact-burst {
   transform-box: fill-box;
   transform-origin: center;
-  animation: impact-pop .4s .31s ease-out both;
+  animation: impact-pop .35s .25s ease-out both;
 }
 .shot-trail-six {
   stroke-dasharray: 1;
-  animation: draw .95s .33s cubic-bezier(.15, .65, .25, 1) both;
+  animation: draw .82s .27s cubic-bezier(.15, .65, .25, 1) both;
 }
 .shot-fly-six {
   offset-rotate: 0deg;
-  animation: fly-show .95s .33s cubic-bezier(.15, .65, .25, 1) both;
+  animation: fly-show .82s .27s cubic-bezier(.15, .65, .25, 1) both;
 }
 .shot-trail-four {
   stroke-dasharray: 1;
-  animation: draw .72s .33s cubic-bezier(.1, .7, .25, 1) both;
+  animation: draw .62s .27s cubic-bezier(.1, .7, .25, 1) both;
 }
 .shot-fly-four {
   offset-rotate: 0deg;
-  animation: fly-show .72s .33s cubic-bezier(.1, .7, .25, 1) both;
+  animation: fly-show .62s .27s cubic-bezier(.1, .7, .25, 1) both;
 }
 .shot-trail-nudge {
   stroke-dasharray: 1;
-  animation: draw .5s .28s ease-out both;
+  animation: draw .42s .23s ease-out both;
 }
 .shot-fly-nudge {
   offset-rotate: 0deg;
-  animation: fly-show .5s .28s ease-out both;
+  animation: fly-show .42s .23s ease-out both;
 }
 .boundary-flash {
-  animation: rope-flash .65s .92s ease-out both;
+  animation: rope-flash .55s .78s ease-out both;
 }
 .stands-cheer {
-  animation: rope-flash .75s 1.05s ease-out both;
+  animation: rope-flash .6s .9s ease-out both;
 }
 
-.runner-a-1 { animation: run-a-1 1.05s .28s ease-in-out both }
-.runner-b-1 { animation: run-b-1 1.05s .28s ease-in-out both }
-.runner-a-2 { animation: run-a-2 1.3s .24s ease-in-out both }
-.runner-b-2 { animation: run-b-2 1.3s .24s ease-in-out both }
-.runner-a-3 { animation: run-a-3 1.45s .22s ease-in-out both }
-.runner-b-3 { animation: run-b-3 1.45s .22s ease-in-out both }
-.runner-leg-f { animation: stride-f .17s ease-in-out .25s 7 alternate }
-.runner-leg-b { animation: stride-b .17s ease-in-out .25s 7 alternate }
+.runner-a-1 { animation: run-a-1 .9s .22s ease-in-out both }
+.runner-b-1 { animation: run-b-1 .9s .22s ease-in-out both }
+.runner-a-2 { animation: run-a-2 1.05s .2s ease-in-out both }
+.runner-b-2 { animation: run-b-2 1.05s .2s ease-in-out both }
+.runner-a-3 { animation: run-a-3 1.15s .18s ease-in-out both }
+.runner-b-3 { animation: run-b-3 1.15s .18s ease-in-out both }
+.runner-leg-f { animation: stride-f .15s ease-in-out .2s 7 alternate }
+.runner-leg-b { animation: stride-b .15s ease-in-out .2s 7 alternate }
 
-.stump-l { animation: stump-scatter-l .45s .35s ease-out forwards }
-.stump-m { animation: stump-scatter-m .45s .35s ease-out forwards }
-.stump-r { animation: stump-scatter-r .45s .35s ease-out forwards }
-.bails-spin { animation: bails-pop .7s .35s ease-out forwards }
+.stump-l { animation: stump-scatter-l .4s .28s ease-out forwards }
+.stump-m { animation: stump-scatter-m .4s .28s ease-out forwards }
+.stump-r { animation: stump-scatter-r .4s .28s ease-out forwards }
+.bails-spin { animation: bails-pop .6s .28s ease-out forwards }
 
 @keyframes draw {
   from { stroke-dashoffset: 1 }
