@@ -511,4 +511,140 @@ describe('Phase 2 pagination (>2500 balls), SIMULATOR_ENABLED, and DB failure sa
       broadcastEvents.slice(0, persisted.length).map((b) => b.seq),
     )
   })
+
+  it('starts from only the latest ball when since is omitted and coalesces 50 simultaneous connections', async () => {
+    const seed: StoredBall[] = DEMO_SCRIPT.slice(0, 10).map((template, i) => ({
+      ...template,
+      matchId: DEMO_MATCH_ID,
+      cycle: 1,
+      seq: i + 1,
+      createdAt: new Date(1700000000000 + i * 1000).toISOString(),
+    }))
+
+    const baseStore = createInMemoryBallStore(seed)
+    let currentCycleCalls = 0
+    let fullSinceCalls = 0
+    const spyStore: BallStore = {
+      ...baseStore,
+      async getBallsSince(matchId, since) {
+        fullSinceCalls += 1
+        return baseStore.getBallsSince(matchId, since)
+      },
+      async getCurrentCycleBalls(matchId) {
+        currentCycleCalls += 1
+        await new Promise((r) => setTimeout(r, 25))
+        return baseStore.getCurrentCycleBalls(matchId)
+      },
+    }
+
+    const server = http.createServer()
+    const hub = attachWebSocketServer(server, spyStore)
+    const sim = createMatchSimulator({
+      ballStore: spyStore,
+      intervalMs: 2500,
+      onBall: (event) => hub.broadcast(event),
+    })
+    await sim.init()
+    currentCycleCalls = 0
+    await new Promise<void>((resolve) => server.listen(0, resolve))
+    const addr = server.address()
+    const port = typeof addr === 'object' && addr ? addr.port : 0
+
+    try {
+      const clients = await Promise.all(
+        Array.from({ length: 50 }, () => connectWsClient(`ws://127.0.0.1:${port}/ws?matchId=demo`)),
+      )
+      try {
+        // Each client must receive ONLY latest seq=10 initially (not 1..9), and coalesced DB call count = 1.
+        const initialBatches = await Promise.all(clients.map((c) => c.waitForCount(1, 2000)))
+        for (const batch of initialBatches) {
+          assert.equal(batch[0].seq, 10)
+        }
+        assert.equal(currentCycleCalls, 1)
+        assert.equal(fullSinceCalls, 0)
+
+        // Ensure no extra historical balls arrive and live ball 11 follows cleanly.
+        await sim.step()
+        const withLive = await Promise.all(clients.map((c) => c.waitForCount(2, 1500)))
+        for (const events of withLive) {
+          assert.deepEqual(
+            events.map((e) => e.seq),
+            [10, 11],
+          )
+        }
+      } finally {
+        for (const c of clients) c.ws.close()
+      }
+    } finally {
+      await hub.close()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  })
+
+  it('coalesces 50 simultaneous since=0 clients over >2500 balls into one scan without starving live balls', async () => {
+    const totalBalls = DEMO_SCRIPT.length * 100 + 3 // 2603 balls
+    const seed: StoredBall[] = []
+    for (let i = 0; i < totalBalls; i += 1) {
+      const cycle = Math.floor(i / DEMO_SCRIPT.length) + 1
+      const template = DEMO_SCRIPT[i % DEMO_SCRIPT.length]
+      seed.push({
+        ...template,
+        matchId: DEMO_MATCH_ID,
+        cycle,
+        seq: i + 1,
+        createdAt: new Date(1700000000000 + i * 1000).toISOString(),
+      })
+    }
+
+    const baseStore = createInMemoryBallStore(seed, 1000)
+    let sinceZeroPageCalls = 0
+    const spyStore: BallStore = {
+      ...baseStore,
+      async getBallsSince(matchId, since) {
+        if (since === 0) sinceZeroPageCalls += 1
+        await new Promise((r) => setTimeout(r, 20))
+        return baseStore.getBallsSince(matchId, since)
+      },
+    }
+
+    const server = http.createServer()
+    const hub = attachWebSocketServer(server, spyStore)
+    const sim = createMatchSimulator({
+      ballStore: spyStore,
+      intervalMs: 2500,
+      onBall: (event) => hub.broadcast(event),
+    })
+    await sim.init()
+    await new Promise<void>((resolve) => server.listen(0, resolve))
+    const addr = server.address()
+    const port = typeof addr === 'object' && addr ? addr.port : 0
+
+    try {
+      const clients = await Promise.all(
+        Array.from({ length: 50 }, () => connectWsClient(`ws://127.0.0.1:${port}/ws?matchId=demo&since=0`)),
+      )
+      try {
+        const replayed = await Promise.all(clients.map((c) => c.waitForCount(totalBalls, 10_000)))
+        assert.equal(sinceZeroPageCalls, 1)
+
+        const liveStart = Date.now()
+        await sim.step() // seq 2604
+        const afterLive = await Promise.all(clients.map((c) => c.waitForCount(totalBalls + 1, 2000)))
+        const liveElapsed = Date.now() - liveStart
+        assert.ok(liveElapsed < 1000, `Live ball after replay took ${liveElapsed}ms`)
+
+        for (const events of afterLive) {
+          assert.equal(events.length, totalBalls + 1)
+          assert.equal(events[0].seq, 1)
+          assert.equal(events[events.length - 1].seq, totalBalls + 1)
+        }
+        assert.equal(replayed.length, 50)
+      } finally {
+        for (const c of clients) c.ws.close()
+      }
+    } finally {
+      await hub.close()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  })
 })

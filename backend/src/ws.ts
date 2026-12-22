@@ -1,7 +1,7 @@
 import crypto from 'node:crypto'
 import type { Server } from 'node:http'
 import { WebSocket, WebSocketServer } from 'ws'
-import { buildBallEventsSince } from './matches/events.js'
+import { buildBallEventsSince, buildLatestBallEvent } from './matches/events.js'
 import type { PubSubBus } from './matches/pubsub.js'
 import { KNOWN_MATCH_IDS } from './matches/scoreboard.js'
 import { DEMO_MATCH_ID } from './matches/script.js'
@@ -52,10 +52,68 @@ export interface WebSocketHub {
   clientCount(matchId?: string): number
 }
 
+const REPLAY_CHUNK_SIZE = 100
+const REPLAY_BACKPRESSURE_BYTES = 262_144
+const REPLAY_COALESCE_WINDOW_MS = 500
+
+interface SerializedBallEntry {
+  event: BallEvent
+  serialized: string
+}
+
+interface MatchReplayCache {
+  entries: SerializedBallEntry[]
+  upToSeq: number
+  latestEntry: SerializedBallEntry | null
+  fullSynced: boolean
+  lastIncrementalCheckMs: number
+  lastLatestCheckMs: number
+  pendingLiveEntries: SerializedBallEntry[]
+  replaySyncPromise: Promise<void> | null
+  latestSyncPromise: Promise<void> | null
+}
+
+function findEntriesAfterSeq(entries: readonly SerializedBallEntry[], since: number): SerializedBallEntry[] {
+  if (since <= 0) return entries.slice()
+  let lo = 0
+  let hi = entries.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (entries[mid].event.seq <= since) {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  return entries.slice(lo)
+}
+
+function waitForSocketBackpressure(ws: WebSocket, maxWaitMs = 15): Promise<void> {
+  return new Promise((resolve) => {
+    let settled = false
+    const finish = () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      ws.off('close', finish)
+      resolve()
+    }
+    const timer = setTimeout(finish, maxWaitMs)
+    ws.once('close', finish)
+  })
+}
+
 export function parseSinceParam(raw: string | null): number {
   if (!raw) return 0
   const parsed = Number.parseInt(raw, 10)
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 0
+}
+
+export function parseSinceOption(raw: string | null): number | null {
+  if (raw === null) return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  return parseSinceParam(trimmed)
 }
 
 export function attachWebSocketServer(
@@ -79,11 +137,150 @@ export function attachWebSocketServer(
     },
   })
   const clientsByMatch = new Map<string, Set<WsClient>>()
+  const replayCaches = new Map<string, MatchReplayCache>()
   const instanceId = crypto.randomUUID()
   const pubsub = options.pubsub
   const pubsubChannel = `${options.channelPrefix ?? 'krikbuzz'}:ws`
   const recentBroadcasts: WsBroadcastSample[] = []
   let unsubscribePubSub: (() => Promise<void>) | null = null
+
+  function getReplayCache(matchId: string): MatchReplayCache {
+    let cache = replayCaches.get(matchId)
+    if (!cache) {
+      cache = {
+        entries: [],
+        upToSeq: 0,
+        latestEntry: null,
+        fullSynced: false,
+        lastIncrementalCheckMs: 0,
+        lastLatestCheckMs: 0,
+        pendingLiveEntries: [],
+        replaySyncPromise: null,
+        latestSyncPromise: null,
+      }
+      replayCaches.set(matchId, cache)
+    }
+    return cache
+  }
+
+  function recordLocalBallInCache(event: BallEvent, serialized: string): void {
+    const cache = getReplayCache(event.matchId)
+    const entry: SerializedBallEntry = { event, serialized }
+    if (!cache.latestEntry || event.seq >= cache.latestEntry.event.seq) {
+      cache.latestEntry = entry
+      cache.lastLatestCheckMs = Date.now()
+    }
+    if (cache.replaySyncPromise || !cache.fullSynced) {
+      cache.pendingLiveEntries.push(entry)
+      if (cache.pendingLiveEntries.length > 500) {
+        cache.pendingLiveEntries.shift()
+      }
+      return
+    }
+    if (event.seq === cache.upToSeq + 1) {
+      cache.entries.push(entry)
+      cache.upToSeq = event.seq
+      cache.lastIncrementalCheckMs = Date.now()
+    } else if (event.seq > cache.upToSeq + 1) {
+      cache.lastIncrementalCheckMs = 0
+    }
+  }
+
+  async function ensureLatestEntry(matchId: string): Promise<SerializedBallEntry | null> {
+    const cache = getReplayCache(matchId)
+    const now = Date.now()
+    if (cache.latestEntry && now - cache.lastLatestCheckMs < REPLAY_COALESCE_WINDOW_MS) {
+      return cache.latestEntry
+    }
+
+    if (!cache.latestSyncPromise) {
+      cache.latestSyncPromise = (async () => {
+        try {
+          const latest = await buildLatestBallEvent(ballStore, matchId)
+          if (latest && (!cache.latestEntry || latest.seq > cache.latestEntry.event.seq)) {
+            cache.latestEntry = { event: latest, serialized: JSON.stringify(latest) }
+          }
+          cache.lastLatestCheckMs = Date.now()
+        } finally {
+          cache.latestSyncPromise = null
+        }
+      })()
+    }
+
+    await cache.latestSyncPromise
+    return cache.latestEntry
+  }
+
+  async function ensureReplaySlice(matchId: string, since: number): Promise<SerializedBallEntry[]> {
+    const cache = getReplayCache(matchId)
+    const now = Date.now()
+    const needsSync =
+      !cache.fullSynced ||
+      since > cache.upToSeq ||
+      now - cache.lastIncrementalCheckMs >= REPLAY_COALESCE_WINDOW_MS
+
+    if (needsSync) {
+      if (!cache.replaySyncPromise) {
+        cache.replaySyncPromise = (async () => {
+          try {
+            const baselineSeq = cache.fullSynced ? cache.upToSeq : 0
+            const fetched = await buildBallEventsSince(ballStore, matchId, baselineSeq)
+            for (const event of fetched) {
+              if (event.seq > cache.upToSeq) {
+                const entry: SerializedBallEntry = { event, serialized: JSON.stringify(event) }
+                cache.entries.push(entry)
+                cache.upToSeq = event.seq
+                if (!cache.latestEntry || event.seq >= cache.latestEntry.event.seq) {
+                  cache.latestEntry = entry
+                }
+              }
+            }
+
+            if (cache.pendingLiveEntries.length > 0) {
+              cache.pendingLiveEntries.sort((a, b) => a.event.seq - b.event.seq)
+              for (const pending of cache.pendingLiveEntries) {
+                if (pending.event.seq === cache.upToSeq + 1) {
+                  cache.entries.push(pending)
+                  cache.upToSeq = pending.event.seq
+                }
+              }
+              cache.pendingLiveEntries = []
+            }
+
+            cache.fullSynced = true
+            cache.lastIncrementalCheckMs = Date.now()
+            cache.lastLatestCheckMs = cache.lastIncrementalCheckMs
+          } finally {
+            cache.replaySyncPromise = null
+          }
+        })()
+      }
+
+      await cache.replaySyncPromise
+    }
+
+    return findEntriesAfterSeq(cache.entries, since)
+  }
+
+  async function sendReplaySlice(client: WsClient, slice: SerializedBallEntry[]): Promise<boolean> {
+    let sentInChunk = 0
+    for (const entry of slice) {
+      if (client.ws.readyState !== WebSocket.OPEN) return false
+      if (entry.event.seq <= client.lastSentSeq) continue
+      client.ws.send(entry.serialized)
+      client.lastSentSeq = entry.event.seq
+      sentInChunk += 1
+      if (sentInChunk >= REPLAY_CHUNK_SIZE) {
+        sentInChunk = 0
+        if (client.ws.bufferedAmount > REPLAY_BACKPRESSURE_BYTES) {
+          await waitForSocketBackpressure(client.ws, 15)
+        } else {
+          await new Promise<void>((resolve) => setImmediate(resolve))
+        }
+      }
+    }
+    return client.ws.readyState === WebSocket.OPEN
+  }
 
   function removeClient(client: WsClient): void {
     const group = clientsByMatch.get(client.matchId)
@@ -105,7 +302,7 @@ export function attachWebSocketServer(
   wss.on('connection', async (ws, req) => {
     const url = new URL(req.url ?? '/ws', 'http://localhost')
     const matchId = url.searchParams.get('matchId')?.trim() || DEMO_MATCH_ID
-    const since = parseSinceParam(url.searchParams.get('since'))
+    const sinceOption = parseSinceOption(url.searchParams.get('since'))
 
     if (!KNOWN_MATCH_IDS.has(matchId)) {
       ws.close(1008, 'Unknown matchId')
@@ -118,7 +315,7 @@ export function attachWebSocketServer(
       ws,
       matchId,
       state: 'buffering',
-      lastSentSeq: since,
+      lastSentSeq: sinceOption ?? 0,
       buffer: [],
       isAlive: true,
     }
@@ -137,20 +334,38 @@ export function attachWebSocketServer(
     ws.on('error', () => removeClient(client))
 
     try {
-      const missed = await buildBallEventsSince(ballStore, matchId, since)
-      if (ws.readyState !== WebSocket.OPEN) {
-        removeClient(client)
-        return
+      if (sinceOption === null) {
+        const latest = await ensureLatestEntry(matchId)
+        if (ws.readyState !== WebSocket.OPEN) {
+          removeClient(client)
+          return
+        }
+        if (latest) {
+          sendBall(client, latest.event, latest.serialized)
+        }
+      } else {
+        const missed = await ensureReplaySlice(matchId, sinceOption)
+        if (ws.readyState !== WebSocket.OPEN) {
+          removeClient(client)
+          return
+        }
+        const ok = await sendReplaySlice(client, missed)
+        if (!ok) {
+          removeClient(client)
+          return
+        }
       }
 
-      for (const event of missed) {
-        sendBall(client, event)
+      // Drain any live events buffered during the async replay or chunked sends.
+      const cache = getReplayCache(matchId)
+      const bySeq = new Map<number, string>()
+      for (let i = Math.max(0, cache.entries.length - Math.max(client.buffer.length, 32)); i < cache.entries.length; i += 1) {
+        const entry = cache.entries[i]
+        bySeq.set(entry.event.seq, entry.serialized)
       }
-
-      // Drain any live events buffered during the async replay query.
       client.buffer.sort((a, b) => a.seq - b.seq)
       for (const event of client.buffer) {
-        sendBall(client, event)
+        sendBall(client, event, bySeq.get(event.seq))
       }
       client.buffer = []
       client.state = 'live'
@@ -174,13 +389,15 @@ export function attachWebSocketServer(
   }
 
   function deliverLocalBall(event: BallEvent): void {
-    const group = clientsByMatch.get(event.matchId)
-    if (!group || group.size === 0) return
-
     const startNs = process.hrtime.bigint()
     const payload = JSON.stringify(event)
     const afterSerializeNs = process.hrtime.bigint()
     const serializeMs = Number((afterSerializeNs - startNs)) / 1e6
+
+    recordLocalBallInCache(event, payload)
+
+    const group = clientsByMatch.get(event.matchId)
+    if (!group || group.size === 0) return
 
     const writeOffsetsMs: number[] = []
     for (const client of group) {

@@ -51,8 +51,8 @@ export async function buildBallEventsSince(
   const missed = await collectAllBallsSince(ballStore, matchId, since)
   if (missed.length === 0) return []
 
-  const minCycle = missed[0].cycle
-  const allRelevant = await collectAllCycleBalls(ballStore, matchId, minCycle)
+  const allRelevant =
+    since <= 0 ? missed : await collectAllCycleBalls(ballStore, matchId, missed[0].cycle)
 
   const cycleHistory = new Map<number, StoredBall[]>()
   const events: BallEvent[] = []
@@ -69,4 +69,19 @@ export async function buildBallEventsSince(
   }
 
   return events
+}
+
+/**
+ * Fetches only the current cycle's balls and returns the latest BallEvent without
+ * scanning full match history.
+ */
+export async function buildLatestBallEvent(
+  ballStore: BallStore,
+  matchId: string,
+): Promise<BallEvent | null> {
+  const { balls } = await ballStore.getCurrentCycleBalls(matchId)
+  if (balls.length === 0) return null
+  const ordered = [...balls].sort((a, b) => a.seq - b.seq)
+  const scoreboard = calculateScoreboard(ordered)
+  return toBallEvent(ordered[ordered.length - 1], scoreboard)
 }
