@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { BallIndicator, Empty, Icon, LiveBadge, LoadingSkeleton, PageTitle, field, panel, primary, secondary } from './App'
+import { BallIcon, BallIndicator, BatIcon, Empty, Icon, LiveBadge, LoadingSkeleton, PageTitle, field, panel, primary, secondary } from './App'
 import { api, type AuthUser, type BallEvent, type ChatMessageItem, type CommentaryUsage, type MatchSummary, type PredictionBucket, type PredictionRecord, type ScoreboardSnapshot } from './services'
 import type { WsStatus } from './useLiveMatch'
 import type { PredictionsLiveState } from './usePredictions'
@@ -38,8 +38,11 @@ function SectionTitle({ icon, children }: { icon: string; children: ReactNode })
 function Toggle({ options, selected, setSelected, label }: { options: readonly string[]; selected: number; setSelected: (i: number) => void; label: string }) {
   return <div aria-label={label} role="group" className="flex flex-wrap gap-2">{options.map((s, i) => <button type="button" key={s} aria-pressed={i === selected} onClick={() => setSelected(i)} className={`${secondary} ${i === selected ? 'border-accent bg-[#233321] text-accent' : ''}`}>{s}</button>)}</div>
 }
-function ScorecardTable({ label, heads, rows }: { label: string; heads: string[]; rows: readonly (readonly (string | number)[])[] }) {
-  return <section className={`${panel} overflow-hidden`}><h3 className="border-b border-line px-4 py-3 font-bold">{label}</h3><div className="overflow-x-auto" tabIndex={0} role="region" aria-label={label}><table className="w-full whitespace-nowrap text-right tabular-nums"><thead className="bg-raised text-muted"><tr>{heads.map((h, i) => <th scope="col" key={h} className={`px-3 py-2 font-medium ${i < (label === 'Batting' ? 2 : 1) ? 'text-left' : ''}`}>{h}</th>)}</tr></thead><tbody>{rows.map(row => <tr key={row[0]} className="border-t border-line">{row.map((cell, i) => <td key={i} className={`px-3 py-3 ${i === 0 ? 'text-left font-semibold' : i === 1 && label === 'Batting' ? 'text-left text-muted' : ''}`}>{cell}</td>)}</tr>)}</tbody></table></div></section>
+function ScorecardTable({ label, heads, rows, activeName }: { label: string; heads: string[]; rows: readonly (readonly (string | number)[])[]; activeName?: string }) {
+  return <section className={`${panel} overflow-hidden`}><h3 className="border-b border-line px-4 py-3 font-bold">{label}</h3><div className="overflow-x-auto" tabIndex={0} role="region" aria-label={label}><table className="w-full whitespace-nowrap text-right tabular-nums"><thead className="bg-raised text-muted"><tr>{heads.map((h, i) => <th scope="col" key={h} className={`px-3 py-2 font-medium ${i < (label === 'Batting' ? 2 : 1) ? 'text-left' : ''}`}>{h}</th>)}</tr></thead><tbody>{rows.map(row => {
+    const isActive = activeName !== undefined && row[0] === activeName
+    return <tr key={row[0]} className="border-t border-line">{row.map((cell, i) => <td key={i} className={`px-3 py-3 ${i === 0 ? 'text-left font-semibold' : i === 1 && label === 'Batting' ? 'text-left text-muted' : ''}`}>{i === 0 ? <span className="inline-flex items-center gap-1.5">{isActive && (label === 'Batting' ? <BatIcon size={13}/> : <BallIcon size={12}/>)}<span>{cell}{isActive && label === 'Batting' ? ' *' : ''}</span></span> : cell}</td>)}</tr>
+  })}</tbody></table></div></section>
 }
 export function Scorecard({ scoreboard, loading, error, isOnline = true, wsStatus, onRetry }: { scoreboard: ScoreboardSnapshot | null; loading?: boolean; error?: string; isOnline?: boolean; wsStatus?: WsStatus; onRetry?: () => void }) {
   const [innings, setInnings] = useState(1)
@@ -54,8 +57,8 @@ export function Scorecard({ scoreboard, loading, error, isOnline = true, wsStatu
     : []
   return <div className="space-y-3"><StatusNotice isOnline={isOnline} wsStatus={wsStatus}/><div className={`${panel} flex flex-wrap items-center justify-between gap-3 p-4`}><SectionTitle icon="results">Innings scorecard</SectionTitle><Toggle label="Innings" options={['Australia · 1st', 'India · 2nd']} selected={innings} setSelected={setInnings}/></div>
     {ind ? <>
-      {batting.length ? <ScorecardTable label="Batting" heads={['Batter', 'Dismissal', 'R', 'B', '4s', '6s', 'SR']} rows={batting}/> : <Empty title="No batting figures yet">Waiting for the first delivery of the innings.</Empty>}
-      {bowling.length > 0 && <ScorecardTable label="Bowling" heads={['Bowler', 'O', 'M', 'R', 'W', 'Econ']} rows={bowling}/>}
+      {batting.length ? <ScorecardTable label="Batting" heads={['Batter', 'Dismissal', 'R', 'B', '4s', '6s', 'SR']} rows={batting} activeName={scoreboard?.striker}/> : <Empty title="No batting figures yet">Waiting for the first delivery of the innings.</Empty>}
+      {bowling.length > 0 && <ScorecardTable label="Bowling" heads={['Bowler', 'O', 'M', 'R', 'W', 'Econ']} rows={bowling} activeName={scoreboard?.currentBowler}/>}
       {scoreboard && <section className={`${panel} p-4`}><h3 className="font-bold">Innings summary</h3><dl className="mt-2 divide-y divide-line">{[
         ['Extras', `${scoreboard.extras.total} (${scoreboard.extras.wides} wd, ${scoreboard.extras.noballs} nb)`],
         ['Total', `${scoreboard.runs}/${scoreboard.wickets} (${scoreboard.overs} overs)`],

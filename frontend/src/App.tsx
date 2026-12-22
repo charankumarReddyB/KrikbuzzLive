@@ -31,6 +31,23 @@ const paths: Record<string, ReactNode> = {
   send: <path d="m3 3 18 9-18 9 4-9zm4 9h14"/>,
   logout: <path d="M12 4H4v16h8m-2-8h11m-4-4 4 4-4 4"/>,
 }
+export function BatIcon({ size = 14 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-accent" aria-hidden="true">
+      <path d="m17.5 3.5 3 3-8.5 8.5-3-3z" fill="currentColor" fillOpacity="0.22" />
+      <path d="m9 12-5 5" />
+      <path d="m3 18 3-3" />
+    </svg>
+  )
+}
+export function BallIcon({ size = 13 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" className="shrink-0 text-[#ff8990]" aria-hidden="true">
+      <circle cx="12" cy="12" r="8.5" fill="currentColor" fillOpacity="0.18" />
+      <path d="M7.5 7.5c2.2 2.2 6.8 6.8 9 9" strokeDasharray="2 2.4" />
+    </svg>
+  )
+}
 export function Icon({ name, size = 19 }: { name: string; size?: number }) {
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" className="shrink-0" aria-hidden="true">{paths[name]}</svg>
 }
@@ -238,18 +255,24 @@ function PlayerStats({ scoreboard, loading, error, onRetry }: { scoreboard: Scor
   if (error && !scoreboard) return <Empty title="Player figures unavailable"><p>{error}</p>{onRetry && <button type="button" className={`${secondary} mt-3`} onClick={onRetry}>Retry</button>}</Empty>
   if (!scoreboard || scoreboard.batters.length === 0) return <Empty title="Waiting for deliveries">Player figures appear as soon as balls arrive.</Empty>
   const activeBatters = scoreboard.batters.filter((b) => b.notOut)
-  const batterRows = (activeBatters.length ? activeBatters : scoreboard.batters.slice(-2)).map((b) => [
-    `${b.name}${b.name === scoreboard.striker ? ' *' : ''}`,
-    b.runs,
-    b.balls,
-    b.fours,
-    b.sixes,
-    b.strikeRate,
-  ])
+  const batterRows = (activeBatters.length ? activeBatters : scoreboard.batters.slice(-2)).map((b) => ({
+    key: b.name,
+    isStriker: b.name === scoreboard.striker && b.notOut,
+    name: `${b.name}${b.name === scoreboard.striker ? ' *' : ''}`,
+    cells: [b.runs, b.balls, b.fours, b.sixes, b.strikeRate],
+  }))
   const bowler = scoreboard.bowlers.find((b) => b.name === scoreboard.currentBowler) ?? scoreboard.bowlers.at(-1)
-  const bowlerRows = bowler ? [[bowler.name, bowler.overs, bowler.maidens, bowler.runs, bowler.wickets, bowler.economy]] : []
+  const bowlerRows = bowler
+    ? [{
+        key: bowler.name,
+        isCurrentBowler: bowler.name === scoreboard.currentBowler,
+        name: bowler.name,
+        cells: [bowler.overs, bowler.maidens, bowler.runs, bowler.wickets, bowler.economy],
+      }]
+    : []
   return <section className={`${panel} min-w-0 overflow-hidden`}><div className="flex min-h-12 items-center gap-2 border-b border-line px-4"><span className="text-accent"><Icon name="live" size={17}/></span><h2 className="font-bold">On the field</h2><span className="ml-auto text-muted">2nd innings</span></div>
-    {[{ columns: ['Batter', 'R', 'B', '4s', '6s', 'SR'], data: batterRows }, { columns: ['Bowler', 'O', 'M', 'R', 'W', 'Econ'], data: bowlerRows }].map(({ columns, data }) => <div key={columns[0]} className="overflow-x-auto"><table className="w-full whitespace-nowrap text-right tabular-nums"><thead className="bg-raised text-muted"><tr>{columns.map((c, i) => <th scope="col" key={c} className={i === 0 ? 'px-3 py-2 text-left font-medium sm:px-4' : 'px-1.5 py-2 font-medium last:pr-3 sm:px-2 sm:last:pr-4'}>{c}</th>)}</tr></thead><tbody>{data.map(row => <tr key={row[0]} className="border-t border-line">{row.map((v, i) => <td key={i} className={i === 0 ? 'px-3 py-2.5 text-left font-semibold sm:px-4' : `px-1.5 py-2.5 last:pr-3 sm:px-2 sm:last:pr-4 ${i === 1 ? 'font-bold text-accent' : ''}`}>{v}</td>)}</tr>)}</tbody></table></div>)}
+    <div className="overflow-x-auto"><table className="w-full whitespace-nowrap text-right tabular-nums"><thead className="bg-raised text-muted"><tr>{['Batter', 'R', 'B', '4s', '6s', 'SR'].map((c, i) => <th scope="col" key={c} className={i === 0 ? 'px-3 py-2 text-left font-medium sm:px-4' : 'px-1.5 py-2 font-medium last:pr-3 sm:px-2 sm:last:pr-4'}>{c}</th>)}</tr></thead><tbody>{batterRows.map((row) => <tr key={row.key} className="border-t border-line"><td className="px-3 py-2.5 text-left font-semibold sm:px-4"><span className="inline-flex items-center gap-1.5">{row.isStriker && <BatIcon size={13}/>}<span className={row.isStriker ? 'text-ink' : ''}>{row.name}</span></span></td>{row.cells.map((v, i) => <td key={i} className={`px-1.5 py-2.5 last:pr-3 sm:px-2 sm:last:pr-4 ${i === 0 ? 'font-bold text-accent' : ''}`}>{v}</td>)}</tr>)}</tbody></table></div>
+    {bowlerRows.length > 0 && <div className="overflow-x-auto"><table className="w-full whitespace-nowrap text-right tabular-nums"><thead className="bg-raised text-muted"><tr>{['Bowler', 'O', 'M', 'R', 'W', 'Econ'].map((c, i) => <th scope="col" key={c} className={i === 0 ? 'px-3 py-2 text-left font-medium sm:px-4' : 'px-1.5 py-2 font-medium last:pr-3 sm:px-2 sm:last:pr-4'}>{c}</th>)}</tr></thead><tbody>{bowlerRows.map((row) => <tr key={row.key} className="border-t border-line"><td className="px-3 py-2.5 text-left font-semibold sm:px-4"><span className="inline-flex items-center gap-1.5">{row.isCurrentBowler && <BallIcon size={12}/>}<span>{row.name}</span></span></td>{row.cells.map((v, i) => <td key={i} className={`px-1.5 py-2.5 last:pr-3 sm:px-2 sm:last:pr-4 ${i === 0 ? 'font-bold text-accent' : ''}`}>{v}</td>)}</tr>)}</tbody></table></div>}
   </section>
 }
 function RecentBalls({ cycleBalls }: { cycleBalls: BallEvent[] }) {

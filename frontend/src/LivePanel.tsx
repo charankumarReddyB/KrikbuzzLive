@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Empty, LoadingSkeleton } from './App'
+import { BallIcon, BatIcon, Empty, LoadingSkeleton } from './App'
 import type { BallEvent, ScoreboardSnapshot } from './services'
 
 const look: Record<string, [string, string]> = {
@@ -304,22 +304,25 @@ export default function LivePanel({
   const bowlerStat = scoreboard.bowlers.find((b) => b.name === scoreboard.currentBowler)
 
   const players = [
-    [
-      scoreboard.striker,
-      'Striker',
-      strikerStat ? `${strikerStat.runs} (${strikerStat.balls})` : '0 (0)',
-    ],
-    [
-      scoreboard.nonStriker,
-      'Non-striker',
-      nonStrikerStat ? `${nonStrikerStat.runs} (${nonStrikerStat.balls})` : '0 (0)',
-    ],
-    [
-      scoreboard.currentBowler,
-      'Bowling',
-      bowlerStat ? `${bowlerStat.overs}-${bowlerStat.maidens}-${bowlerStat.runs}-${bowlerStat.wickets}` : '0.0-0-0-0',
-    ],
-  ] as const
+    {
+      name: scoreboard.striker,
+      role: 'Striker' as const,
+      headline: strikerStat ? `${strikerStat.runs} (${strikerStat.balls})` : '0 (0)',
+      meta: strikerStat ? `4s ${strikerStat.fours} · 6s ${strikerStat.sixes} · SR ${strikerStat.strikeRate}` : '4s 0 · 6s 0 · SR 0.00',
+    },
+    {
+      name: scoreboard.nonStriker,
+      role: 'Non-striker' as const,
+      headline: nonStrikerStat ? `${nonStrikerStat.runs} (${nonStrikerStat.balls})` : '0 (0)',
+      meta: nonStrikerStat ? `4s ${nonStrikerStat.fours} · 6s ${nonStrikerStat.sixes} · SR ${nonStrikerStat.strikeRate}` : '4s 0 · 6s 0 · SR 0.00',
+    },
+    {
+      name: scoreboard.currentBowler,
+      role: 'Bowler' as const,
+      headline: bowlerStat ? `${bowlerStat.wickets}-${bowlerStat.runs} (${bowlerStat.overs})` : '0-0 (0.0)',
+      meta: bowlerStat ? `O ${bowlerStat.overs} · M ${bowlerStat.maidens} · Econ ${bowlerStat.economy}` : 'O 0.0 · M 0 · Econ 0.00',
+    },
+  ]
 
   const activeOverlay = animatedBall
     ? { key: `live-${animatedBall.seq}`, ball: animatedBall.ball, close: onAnimationDone }
@@ -331,14 +334,21 @@ export default function LivePanel({
     <section aria-label="On the pitch" className="relative rounded-xl border border-line bg-panel p-4">
       {activeOverlay && <Overlay key={activeOverlay.key} ball={activeOverlay.ball} close={activeOverlay.close} />}
       <div className="grid gap-2 sm:grid-cols-3">
-        {players.map(([name, role, figures]) => (
+        {players.map((p) => (
           <div
-            key={`${role}-${name}`}
-            className={`min-w-0 rounded-lg border bg-raised p-3 ${role === 'Striker' ? 'border-[#5fe0b7]' : 'border-line'}`}
+            key={`${p.role}-${p.name}`}
+            className={`min-w-0 rounded-lg border bg-raised p-3 ${p.role === 'Striker' ? 'border-[#5fe0b7]' : 'border-line'}`}
           >
-            <p className="truncate font-bold">{name}</p>
-            <p className="text-muted">
-              <span className={role === 'Striker' ? 'text-accent' : ''}>{role}</span> {figures}
+            <div className="flex min-w-0 items-center justify-between gap-2">
+              <p className="flex min-w-0 items-center gap-1.5 font-bold">
+                {p.role === 'Striker' && <BatIcon size={14} />}
+                {p.role === 'Bowler' && <BallIcon size={13} />}
+                <span className="truncate">{p.name}{p.role === 'Striker' ? ' *' : ''}</span>
+              </p>
+              <span className="shrink-0 font-bold tabular-nums text-ink">{p.headline}</span>
+            </div>
+            <p className="mt-1 truncate text-xs text-muted tabular-nums">
+              <span className={p.role === 'Striker' ? 'font-semibold text-accent' : p.role === 'Bowler' ? 'font-semibold text-[#ff8990]' : ''}>{p.role}</span> · {p.meta}
             </p>
           </div>
         ))}
