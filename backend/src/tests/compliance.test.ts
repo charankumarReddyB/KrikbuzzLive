@@ -209,6 +209,62 @@ describe('Competition Compliance: M6 previous over, G1 multi-instance Pub/Sub, G
     assert.equal(aiCalls, 1)
     assert.equal(res.body.summary.highlights.length, 3)
     assert.match(res.body.summary.highlights[0], /47\/3/)
+
+    // Valid grounded AI highlights are accepted once, deduplicated under concurrency, cached, and never block the ball event.
+    let validAiCalls = 0
+    const aiStore = createInMemorySummaryStore()
+    let callbackCount = 0
+    const validWorker = createInningsSummaryWorker({
+      ballStore,
+      summaryStore: aiStore,
+      geminiApiKey: 'test-gemini-key',
+      timeoutMs: 250,
+      onSummary: () => {
+        callbackCount += 1
+      },
+      fetchFn: async () => {
+        validAiCalls += 1
+        await new Promise((r) => setTimeout(r, 20))
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        highlights: [
+                          `India won by 7 wickets finishing ${sb.runs}/${sb.wickets} in ${sb.overs} overs.`,
+                          `Target ${sb.target} chased cleanly at run rate ${sb.runRate.toFixed(2)}.`,
+                          `India scored ${sb.runs} with ${sb.wickets} wickets down.`,
+                        ],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        )
+      },
+    })
+
+    const [p1, p2] = await Promise.all([
+      validWorker.generateNow(DEMO_MATCH_ID, 2, 2, fullCycle),
+      validWorker.generateNow(DEMO_MATCH_ID, 2, 2, fullCycle),
+    ])
+    assert.ok(p1 && p2)
+    assert.equal(validAiCalls, 1)
+    assert.equal(callbackCount, 1)
+    assert.equal(p1.source, 'ai')
+    assert.equal(p1.highlights.length, 3)
+    assert.deepEqual(p1.highlights, p2.highlights)
+
+    // Subsequent cache read hits zero AI calls
+    const p3 = await validWorker.generateNow(DEMO_MATCH_ID, 2, 2, fullCycle)
+    assert.equal(validAiCalls, 1)
+    assert.equal(p3?.source, 'ai')
   })
 
   it('M7: built frontend bundle includes responsive viewport, mobile nav, accessibility attributes, and quota/summary UI', () => {

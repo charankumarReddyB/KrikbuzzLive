@@ -183,10 +183,17 @@ export function buildGroundedHighlights(sb: ScoreboardSnapshot): [string, string
 
 function collectAllowedNumbers(sb: ScoreboardSnapshot): Set<string> {
   const nums = new Set<string>([
+    '2',
     String(sb.runs),
     String(sb.wickets),
+    String(Math.max(0, 10 - sb.wickets)),
     sb.overs,
+    String(sb.totalOvers),
     String(sb.target),
+    String(sb.runsNeeded),
+    String(sb.ballsRemaining),
+    String(sb.partnership.runs),
+    String(sb.partnership.balls),
     sb.runRate.toFixed(2),
     String(sb.extras.total),
     String(sb.extras.wides),
@@ -263,7 +270,15 @@ export function createInningsSummaryWorker({
   fetchFn?: typeof fetch
   onSummary?: (matchId: string, summary: InningsSummary) => void
 }): InningsSummaryWorker {
-  const inFlightKeys = new Set<string>()
+  const inFlight = new Map<string, Promise<InningsSummary | null>>()
+
+  function parseValidHighlights(rawContent: string, sb: ScoreboardSnapshot): [string, string, string] | null {
+    const parsed = JSON.parse(rawContent.trim()) as { highlights?: unknown }
+    if (!Array.isArray(parsed.highlights) || parsed.highlights.length !== 3) return null
+    const clean = parsed.highlights.map((h) => String(h).trim())
+    if (!verifyHighlightsNumbers(clean, sb)) return null
+    return [clean[0], clean[1], clean[2]]
+  }
 
   async function requestAiHighlights(sb: ScoreboardSnapshot): Promise<[string, string, string] | null> {
     if (!groqApiKey && !geminiApiKey) return null
@@ -271,22 +286,23 @@ export function createInningsSummaryWorker({
     const statsPayload = JSON.stringify({
       score: `${sb.runs}/${sb.wickets}`,
       overs: sb.overs,
+      totalOvers: sb.totalOvers,
       target: sb.target,
+      wicketsRemaining: Math.max(0, 10 - sb.wickets),
       runRate: sb.runRate.toFixed(2),
       status: sb.statusText,
+      partnership: sb.partnership,
       extras: sb.extras,
       topBatters: [...sb.batters].sort((a, b) => b.runs - a.runs).slice(0, 3),
       topBowlers: [...sb.bowlers].sort((a, b) => b.wickets - a.wickets || a.runs - b.runs).slice(0, 3),
       overTotals: sb.overTotals,
     })
 
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), timeoutMs)
-    timer.unref?.()
-
-    try {
-      let rawContent = ''
-      if (groqApiKey) {
+    if (groqApiKey) {
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), timeoutMs)
+      timer.unref?.()
+      try {
         const res = await fetchFn('https://api.groq.com/openai/v1/chat/completions', {
           method: 'POST',
           signal: controller.signal,
@@ -303,13 +319,27 @@ export function createInningsSummaryWorker({
         })
         if (!res.ok) throw new Error(`Groq summary HTTP ${res.status}`)
         const payload = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> }
-        rawContent = payload.choices?.[0]?.message?.content ?? ''
-      } else {
+        const parsed = parseValidHighlights(payload.choices?.[0]?.message?.content ?? '', sb)
+        if (parsed) return parsed
+        console.warn('Innings summary Groq reply failed validation; falling back.')
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error)
+        console.warn('Innings summary Groq fallback triggered:', msg)
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+
+    if (geminiApiKey) {
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), timeoutMs)
+      timer.unref?.()
+      try {
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent`
         const res = await fetchFn(url, {
           method: 'POST',
           signal: controller.signal,
-          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': geminiApiKey ?? '' },
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': geminiApiKey },
           body: JSON.stringify({
             systemInstruction: { parts: [{ text: SUMMARY_SYSTEM_PROMPT }] },
             contents: [{ role: 'user', parts: [{ text: `STATS_JSON=${statsPayload}` }] }],
@@ -320,21 +350,18 @@ export function createInningsSummaryWorker({
         const payload = (await res.json()) as {
           candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>
         }
-        rawContent = payload.candidates?.[0]?.content?.parts?.[0]?.text ?? ''
+        const parsed = parseValidHighlights(payload.candidates?.[0]?.content?.parts?.[0]?.text ?? '', sb)
+        if (parsed) return parsed
+        console.warn('Innings summary Gemini reply failed validation; using template fallback.')
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error)
+        console.warn('Innings summary Gemini fallback triggered:', msg)
+      } finally {
+        clearTimeout(timer)
       }
-
-      const parsed = JSON.parse(rawContent.trim()) as { highlights?: unknown }
-      if (!Array.isArray(parsed.highlights) || parsed.highlights.length !== 3) return null
-      const clean = parsed.highlights.map((h) => String(h).trim())
-      if (!verifyHighlightsNumbers(clean, sb)) return null
-      return [clean[0], clean[1], clean[2]]
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error)
-      console.warn('Innings summary AI fallback used:', msg)
-      return null
-    } finally {
-      clearTimeout(timer)
     }
+
+    return null
   }
 
   async function generateNow(
@@ -344,10 +371,10 @@ export function createInningsSummaryWorker({
     balls: readonly StoredBall[],
   ): Promise<InningsSummary | null> {
     const key = `${matchId}:${cycle}:${innings}`
-    if (inFlightKeys.has(key)) return null
-    inFlightKeys.add(key)
+    const active = inFlight.get(key)
+    if (active) return active
 
-    try {
+    const run = (async () => {
       const existing = await summaryStore.getByCycleInnings(matchId, cycle, innings)
       if (existing) return existing
 
@@ -364,9 +391,12 @@ export function createInningsSummaryWorker({
       })
       onSummary?.(matchId, saved)
       return saved
-    } finally {
-      inFlightKeys.delete(key)
-    }
+    })().finally(() => {
+      inFlight.delete(key)
+    })
+
+    inFlight.set(key, run)
+    return run
   }
 
   return {
