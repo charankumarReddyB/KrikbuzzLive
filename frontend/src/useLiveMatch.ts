@@ -299,17 +299,22 @@ export function useLiveMatch(matchId = 'demo'): LiveMatchState {
       setLatestAnimatedBall(null)
 
       try {
-        const [matchesRes, ballsRes, summaryRes] = await Promise.all([
-          api.matches(controller.signal),
-          api.balls(matchId, 0, controller.signal),
-          api.summary(matchId, controller.signal).catch(() => ({ summary: null })),
-        ])
+        const matchesRes = await api.matches(controller.signal)
         if (disposedRef.current) return
         applyMatchesResponse(matchesRes)
-        applyIncomingBalls(ballsRes.balls, false)
-        if (summaryRes.summary) setInningsSummary(summaryRes.summary)
         setLastSyncAt((prev) => prev ?? matchesRes.feedMeta?.lastUpdatedAt ?? new Date().toISOString())
         setLoading(false)
+
+        const targetMatch = matchesRes.matches.find((m) => m.id === matchId)
+        const sinceCursor = Math.max(0, (targetMatch?.latestSeq ?? 0) - MAX_RETAINED_BALLS)
+
+        const [ballsRes, summaryRes] = await Promise.all([
+          api.balls(matchId, sinceCursor, controller.signal).catch(() => ({ balls: [] as BallEvent[] })),
+          api.summary(matchId, controller.signal).catch(() => ({ summary: null })),
+        ])
+        if (disposedRef.current || controller.signal.aborted) return
+        applyIncomingBalls(ballsRes.balls, false)
+        if (summaryRes.summary) setInningsSummary(summaryRes.summary)
         openSocket()
       } catch (err) {
         if (disposedRef.current || controller.signal.aborted) return
