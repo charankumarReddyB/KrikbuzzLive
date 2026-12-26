@@ -348,8 +348,11 @@ describe('Split deployment CORS, origin checks, WebSocket ping/pong, and single-
     })
     await new Promise<void>((resolve) => silentDead.once('open', resolve))
 
-    // Wait >2 heartbeat intervals (40ms * 4 = 160ms)
-    await new Promise((r) => setTimeout(r, 200))
+    // Wait for heartbeats until unresponsive socket closes (up to 1500ms for cold-CPU resilience)
+    const deadline = Date.now() + 1500
+    while ((!deadClosed || pingFrames < 2) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25))
+    }
 
     assert.equal(deadClosed, true)
     assert.equal(healthy.readyState, WebSocket.OPEN)

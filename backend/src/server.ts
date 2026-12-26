@@ -1,7 +1,7 @@
 import crypto from 'node:crypto'
 import http from 'node:http'
 import { createApp } from './app.js'
-import { loadConfig } from './config.js'
+import { loadConfig, warnIfTooManyAdminEmails } from './config.js'
 import { createMatchAsker } from './matches/ask.js'
 import { createSupabaseChatStore } from './matches/chatStore.js'
 import { createCommentaryGenerator, createCommentaryWorker } from './matches/commentary.js'
@@ -276,6 +276,8 @@ async function start(): Promise<void> {
     }, config.cricketCacheTtlMs)
     cricketFeedTimer.unref?.()
   }
+
+  warnIfTooManyAdminEmails(config.adminEmails)
 
   server.listen(config.port, '0.0.0.0', () => {
     console.log(`Krikbuzz Live server listening on port ${config.port}`)

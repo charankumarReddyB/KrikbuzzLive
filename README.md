@@ -8,7 +8,7 @@ A real-time cricket match centre with live ball-by-ball scores, next-over predic
 
 ## Implemented Features
 
-- **Accounts & Server-Verified Roles:** Email signup/login (`POST /api/auth/signup`, `/login`), Google OAuth PKCE (`POST /api/auth/google/start`, `/exchange`), read-only `GET /api/auth/me` (Bearer required), and server-enforced `'fan'` / `'admin'` roles stored only in Postgres `public.profiles` (protected by RLS with no client writes). `sessionStorage` never persists roles; page refreshes call `GET /api/auth/me` to verify identity and role from Postgres.
+- **Accounts & Server-Verified Roles:** Email signup/login (`POST /api/auth/signup`, `/login`) protected by in-memory brute-force rate limits (proxy-aware client IP + lowercase email and looser per-IP caps returning `429` + `Retry-After`), Google OAuth PKCE (`POST /api/auth/google/start`, `/exchange`), read-only `GET /api/auth/me` (Bearer required), and server-enforced `'fan'` / `'admin'` roles stored only in Postgres `public.profiles` (protected by RLS with no client writes). `sessionStorage` never persists roles; page refreshes call `GET /api/auth/me` to verify identity and role from Postgres.
 - **Always-Live Demo Simulator (`demo`):** Emits deliveries every `2000ms` (`2.0s`) using a deadline-based adaptive catch-up timer, persists every ball with an increasing Postgres `seq`, loops indefinitely across 4-over cycles (`IND` chasing `AUS` `44/2`, target `45`), calculates scoreboard/batters/bowlers strictly from stored balls (handling legal balls, wides, no-balls, byes, leg-byes, wickets, and maidens), and retains the latest `4` cycles (`DEMO_RETENTION_CYCLES=4`, `~78–104` balls, always keeping the current cycle and any unsettled prediction cycles) via rolling history pruning.
 - **Gap-Free WebSocket Streaming (`/ws`):** Singleflight replay caching coalesces simultaneous `since=0` reconnects into one Supabase scan, chunked backpressure-aware sends keep live broadcasts under 1s, omitted `since` joins from the latest ball, and `ping`/`pong` keepalive cleans up dead sockets.
 - **Next-Over Predictions & Leaderboard:** Server locks each over before its first ball and enforces 1 pick per fan per cycle/innings/over via a Postgres unique constraint (`0-5`, `6-10`, `11+`). Non-blocking scorer settles completed overs (`10` exact / `3` adjacent / `0` otherwise) idempotently and broadcasts `"leaderboard"` refreshes.
@@ -82,7 +82,9 @@ where id = (
   select id from auth.users where email = 'ADMIN_EMAIL_HERE'
 );
 ```
-Or list their email in the server-only `ADMIN_EMAILS` environment variable before they sign up.
+Or list their email in the server-only `ADMIN_EMAILS` environment variable before they sign up (`ADMIN_EMAILS` applies only when Supabase marks the account email verified, never overrides duplicate signups, and logs a startup warning if more than 3 addresses are set).
+
+> **ADMIN_EMAILS safety:** List only addresses you own, and create the admin account first.
 
 ### 2. Configure Environment Variables
 
@@ -94,7 +96,7 @@ Copy [`backend/.env.example`](backend/.env.example) to `backend/.env` (never com
 - `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` (service role stays server-only)
 - `SIMULATOR_ENABLED` (`true` or `false`)
 - `DEMO_RETENTION_CYCLES` (default `4`; keeps the current cycle and any cycle with unsettled predictions)
-- `ADMIN_EMAILS` (optional comma-separated emails auto-promoted on signup)
+- `ADMIN_EMAILS` (optional comma-separated verified emails auto-promoted on first signup; list only addresses you own and create the admin account first)
 - `GROQ_API_KEY`, `GEMINI_API_KEY`, `GROQ_MODEL`, `GEMINI_MODEL`, `COMMENTARY_DAILY_CAP`, `SUMMARY_DAILY_CAP`
 - `CRICKET_API_KEY`, `CRICKET_API_KEY_FALLBACK`, `CRICKET_CACHE_TTL_MS`, `CRICKET_DAILY_CAP` (`< 100`)
 - `REDIS_URL` (optional, for cross-instance WebSocket scaling)
@@ -139,8 +141,8 @@ Open `http://localhost:4000` (check `http://localhost:4000/api/health` → `{"st
 | Route | Auth | Purpose |
 |---|---|---|
 | `GET /api/health` | Public | Returns `{"status":"ok"}` |
-| `POST /api/auth/signup` | Public | Creates fan (or `ADMIN_EMAILS`) account; ignores client role |
-| `POST /api/auth/login` | Public | Signs in and returns `{token, user}` with server role |
+| `POST /api/auth/signup` | Public | Creates fan (or verified `ADMIN_EMAILS`) account; ignores client role; rate-limited (`429` + `Retry-After`) |
+| `POST /api/auth/login` | Public | Signs in and returns `{token, user}` with server role; rate-limited (`429` + `Retry-After`) |
 | `GET /api/auth/me` | Bearer | Read-only check returning `{user:{id,email,name,role}}` from `profiles` |
 | `POST /api/auth/google/start`, `/exchange` | Public | PKCE Google OAuth sign-in flow |
 | `GET /api/matches` | Public | Demo match summary, simulator status & cached CricketData fixtures |
@@ -173,23 +175,23 @@ node scripts/ws-since-modes-live.mjs https://krikbuzzlive-bntu.onrender.com --fr
 
 | Check | Result |
 |---|---|
-| Backend unit & contract suite (`npm --prefix backend test`) | **80/80 passing** across `18` suites (`5820ms`), including `GET /api/auth/me`, adaptive catch-up timer & `DEMO_RETENTION_CYCLES=4` safety |
-| Fresh-clone end-to-end test (`git clone` → `install` → `build` → `test` → `start`) | **Pass** — full test suite passed and `GET /api/health` returned `200 {"status":"ok"}` |
-| Security & dependency audits | `0` vulnerabilities in `npm audit` (frontend & backend); `0` secrets in tracked files, git history, or `frontend/dist`; `frontend/src` XSS & role-tamper verified |
-| Live route verification (`scripts/verify-live.mjs`) | **12/12 passing** against live Vercel (`https://krikbuzzlivebc.vercel.app`) & Render (`https://krikbuzzlive-bntu.onrender.com`) |
+| Backend unit & contract suite (`npm --prefix backend test`) | **Passing** across all backend test suites (verified `2026-12-26`), including auth rate limits, `ADMIN_EMAILS` verification checks, `GET /api/auth/me`, adaptive catch-up timer & `DEMO_RETENTION_CYCLES=4` |
+| Fresh-clone end-to-end test (`git clone` → `install` → `build` → `test` → `start`) | **Passing** (`2026-12-26`) — install, build, test, and `GET /api/health` (`200 {"status":"ok"}`) |
+| Security, schema & dependency audits | `0` vulnerabilities in `npm audit` (frontend & backend); `0` secrets in tracked files or git history; all `schema.sql` tables (`profiles`, `balls`, `predictions`, `chat_messages`, `ball_commentary`, `innings_summaries`, `simulator_locks`) verified |
+| Live route verification (`scripts/verify-live.mjs`) | **Passing** (`2026-12-26`) against live Vercel (`https://krikbuzzlivebc.vercel.app`) & Render (`https://krikbuzzlive-bntu.onrender.com`) |
 | Live simulator cadence (`100` consecutive Supabase ticks at `2000ms`) | `seq 24842..24942`: `0` gaps, `min = 1531ms`, **`p50 = 2000ms`**, **`p95 = 2025ms`**, **`max = 2450ms`** (`0` intervals > 3000ms) |
 | Live 50-client WS load (`scripts/ws-load-live.mjs`) | Connected `50/50` in `1262ms`; **0 missed, 0 duplicate, 0 out-of-order** balls; server send spread **p50 `0.588ms`**, **p95 `1.184ms`**, **max `1.216ms`**; client spread **p50 `131ms`**, **p95/max `196ms`** |
 | Live 10-client WS mid-stream reconnect | Replayed `seq 24982..24985`: **0 missed, 0 duplicate, 0 out-of-order**, `maxReconnectDurationMs = 1415ms` |
 | Live 50-client `no-since` & `since=0` (`scripts/ws-since-modes-live.mjs`, `DEMO_RETENTION_CYCLES=4`) | **No `since` (`run-1`/`warm`):** `1` initial ball, after-open catch-up **p50 `666ms`/`175ms`**, **p95 `819ms`/`332ms`**, **max `856ms`/`372ms`**, live spread max `39ms`/`190ms`. **`since=0` (`86`–`96` retained balls):** after-open catch-up **p50 `739ms`/`921ms`**, **p95 `1158ms`/`1303ms`**, **max `1197ms`/`1531ms`** (total w/ connect: `p50 2989ms`/`2787ms`, `max 3199ms`/`3352ms`); live balls emitted *during* catch-up waited behind strictly-ordered history (`47/100` & `49/100` >1s vs canary; `p50 265ms`/`408ms`, `max 1722ms`/`2075ms`); post-catchup `>1s` vs canary: **`0/150`**, spread max `41ms`/`30ms` (`0` missing, `0` dup, `0` out-of-order) |
 | Live browser QA (headless Chrome across `360px`, `768px`, `1366px`) | Auth validation, Fan/Admin UI separation, `GET /api/auth/me` check across `F5` reload & `sessionStorage` tamper, animations (`4`, `6`, `W`, `Wd`, `Nb`), commentary, offline/online recovery, live prediction settlement + leaderboard update, chat escaping + moderation, Ask AI, and `0` horizontal overflows / console errors |
 
-## Known Limits & Honest Trade-Offs
+## Known Limits
 
-- **`since=0` head-of-line trade-off vs live latency:** When 50 clients simultaneously request `?since=0` (up to `~78–104` retained balls across `4` cycles), live balls emitted *during* TLS handshake/catch-up wait in `client.buffer` until that client's historical replay drains (~`0.7–1.5s` after open, ~`3.0–3.3s` including 50 concurrent TLS connects on Render free tier), so initial browser joins without backlog use `no-since` (`p50 175–666ms` after open) and reconnects use `?since=<lastSeq>`.
-- **Rolling demo history:** To keep Supabase row counts bounded and `since=0` catch-up fast on 50+ clients, the simulator retains the latest `4` cycles (`DEMO_RETENTION_CYCLES=4`, `~78–104` balls) plus any older cycle that still has unsettled predictions. Settled predictions and cumulative leaderboard points in `public.predictions`, per-delivery `ball_commentary`, and current-cycle stats used by `Ask` are never broken by pruning.
-- **Render free tier sleep & wake-up:** Free-tier Render web services spin down after ~15 minutes of inactivity; the first request after sleep incurs cold-boot startup latency before live simulation resumes cleanly from Postgres `seq`. (Because our Render instance was actively handling QA traffic, multi-minute idle sleep wasn't forced during the final pass.)
-- **Rate limiter scope:** Chat (`5 req / 10s`) and Ask (`6 req / 10s`) rate limiters run in memory on a single server instance; multi-instance horizontal scaling requires Redis (`REDIS_URL`).
-- **External API quotas:** CricketData.org free tier provides aggregate match scores/status only (no ball-by-ball `match_bbb`), capped below `100` calls/day. Live AI commentary (`COMMENTARY_DAILY_CAP`) and summaries (`SUMMARY_DAILY_CAP`) degrade gracefully to grounded templates when Groq/Gemini quotas or network limits are hit. In addition, if `backend/supabase/schema.sql` sections 9–10 (`innings_summaries`, `simulator_locks`) haven't been run in Supabase SQL Editor on an older DB, those features safely fall back in memory until the full script is applied.
+- **No per-account lockout on login:** Login and signup protection uses sliding-window limits keyed by proxy-verified client IP + lowercase email (`10` failed logins/min; `5` signups/10 min) and looser per-IP caps (`20` logins/min; `10` signups/10 min), rather than global persistent account lockouts across IPs.
+- **In-memory per-instance rate limiters:** Auth, Chat (`5 req / 10s`), and Ask (`6 req / 10s`) rate limiters run in bounded in-memory Maps with periodic cleanup of expired entries inside each server instance rather than sharing state across multiple instances.
+- **Single-process WebSocket fan-out (default):** Without optional `REDIS_URL` configured, WebSocket hub fan-out and replay caching run inside one Node process.
+- **Rolling demo history & `since=0` trade-off:** The demo simulator retains a rolling window (`DEMO_RETENTION_CYCLES=4`, `~78–104` balls) plus any cycle with unsettled predictions (settled points in `public.predictions`, cached commentary, and current-cycle Ask stats remain intact). Because `?since=0` strictly delivers history before live balls, initial joins without backlog omit `since` (`p50 175–666ms` after open).
+- **Render free-tier sleep & external API quotas:** Render free tier sleeps after ~15 minutes of inactivity (causing cold-start latency on first wake-up); CricketData.org free tier provides aggregate match scores capped below `100` calls/day; Groq/Gemini AI features fall back to grounded templates if quotas are exhausted.
 
 ## AI Tools Used
 

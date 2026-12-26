@@ -107,6 +107,20 @@ function extractOAuthName(email: string, userMetadata: Record<string, unknown> |
   return 'Cricket Fan'
 }
 
+function isSupabaseEmailVerified(user: {
+  email_confirmed_at?: string | null
+  confirmed_at?: string | null
+  user_metadata?: Record<string, unknown>
+}): boolean {
+  if (user.user_metadata?.email_verified === false) {
+    return false
+  }
+  return Boolean(
+    (typeof user.email_confirmed_at === 'string' && user.email_confirmed_at.trim().length > 0) ||
+      (typeof user.confirmed_at === 'string' && user.confirmed_at.trim().length > 0),
+  )
+}
+
 export function createSupabaseAuthService(config: SupabaseConfig): AuthService {
   const adminClient: SupabaseClient = createClient(
     config.supabaseUrl,
@@ -117,7 +131,8 @@ export function createSupabaseAuthService(config: SupabaseConfig): AuthService {
     (config.adminEmails ?? []).map((email) => email.trim().toLowerCase()).filter(Boolean),
   )
 
-  function resolveSignupRole(email: string): Role {
+  function resolveSignupRole(email: string, emailVerified: boolean): Role {
+    if (!emailVerified) return 'fan'
     const normalized = email.trim().toLowerCase()
     return normalized && adminEmailSet.has(normalized) ? 'admin' : 'fan'
   }
@@ -160,7 +175,10 @@ export function createSupabaseAuthService(config: SupabaseConfig): AuthService {
 
       const userId = created.user.id
       const normalizedEmail = (created.user.email ?? email).trim().toLowerCase()
-      const assignedRole = resolveSignupRole(normalizedEmail)
+      const assignedRole = resolveSignupRole(
+        normalizedEmail,
+        isSupabaseEmailVerified(created.user),
+      )
 
       // Role is decided strictly on the server (ADMIN_EMAILS backup or SQL promotion); client roles are ignored.
       const { error: profileError } = await adminClient.from('profiles').insert({
@@ -210,7 +228,7 @@ export function createSupabaseAuthService(config: SupabaseConfig): AuthService {
 
       const profile = await readProfile(data.user.id)
       if (!profile || !isRole(profile.role)) {
-        throw new AppError(401, 'User profile not found.')
+        throw new AppError(401, 'Invalid email or password.')
       }
 
       return {
@@ -283,6 +301,8 @@ export function createSupabaseAuthService(config: SupabaseConfig): AuthService {
         user?: {
           id?: string
           email?: string
+          email_confirmed_at?: string | null
+          confirmed_at?: string | null
           user_metadata?: Record<string, unknown>
         }
       } | null
@@ -302,7 +322,10 @@ export function createSupabaseAuthService(config: SupabaseConfig): AuthService {
 
       if (!profile) {
         const displayName = extractOAuthName(email, tokenPayload.user.user_metadata)
-        const assignedRole = resolveSignupRole(email)
+        const assignedRole = resolveSignupRole(
+          email,
+          isSupabaseEmailVerified(tokenPayload.user),
+        )
         const { error: insertError } = await adminClient.from('profiles').insert({
           id: userId,
           name: displayName,

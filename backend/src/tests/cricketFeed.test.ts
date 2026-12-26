@@ -564,30 +564,42 @@ describe('Live Cricket API feed (CricAPI / CricketData)', () => {
     })
 
     const app = createApp({ authService: stubAuth, ballStore, cricketFeed: slowFeed })
+    const server = http.createServer(app)
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const addr = server.address()
+    const port = typeof addr === 'object' && addr ? addr.port : 0
+    const baseUrl = `http://127.0.0.1:${port}`
 
     try {
       const t0 = Date.now()
-      const res = await request(app).get('/api/matches')
+      const res = await fetch(`${baseUrl}/api/matches`)
+      const body = (await res.json()) as { matches: Array<{ id: string }> }
       const elapsedMs = Date.now() - t0
 
       assert.equal(res.status, 200)
       assert.ok(elapsedMs < 500, `Expected GET /api/matches < 500ms on 10s delay, took ${elapsedMs}ms`)
-      assert.ok(res.body.matches.some((m: { id: string }) => m.id === 'demo'))
+      assert.ok(body.matches.some((m) => m.id === 'demo'))
 
       // 50 concurrent clients opening the site trigger at most 1 shared API call across the cache window
       const burstStart = Date.now()
-      const responses = await Promise.all(Array.from({ length: 50 }, () => request(app).get('/api/matches')))
+      const responses = await Promise.all(
+        Array.from({ length: 50 }, async () => {
+          const r = await fetch(`${baseUrl}/api/matches`)
+          return { status: r.status, body: (await r.json()) as { matches: Array<{ id: string }> } }
+        }),
+      )
       const burstElapsedMs = Date.now() - burstStart
 
       assert.ok(burstElapsedMs < 500, `Expected 50 concurrent GET /api/matches < 500ms, took ${burstElapsedMs}ms`)
       assert.equal(fetchCalls, 1, `Expected 1 shared external fetch across 50 clients, got ${fetchCalls}`)
       for (const r of responses) {
         assert.equal(r.status, 200)
-        assert.ok(r.body.matches.some((m: { id: string }) => m.id === 'demo'))
+        assert.ok(r.body.matches.some((m) => m.id === 'demo'))
       }
     } finally {
       clearTimeout(slowFallbackTimer)
       releaseSlowApi()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
     }
 
     // Also verify failing & quota-exhausted feed returns demo match in <500ms

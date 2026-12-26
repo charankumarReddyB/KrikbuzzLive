@@ -3,12 +3,19 @@ import type { ProducerLock } from './producerLock.js'
 import { calculateScoreboard, toBallEvent } from './scoreboard.js'
 import { DEMO_MATCH_ID, DEMO_SCRIPT } from './script.js'
 
+export interface SimulatorClock {
+  now: () => number
+  setTimeout: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>
+  clearTimeout: (id: ReturnType<typeof setTimeout>) => void
+}
+
 export interface MatchSimulatorOptions {
   ballStore: BallStore
   matchId?: string
   intervalMs?: number
   deferCommentary?: boolean
   producerLock?: ProducerLock
+  clock?: SimulatorClock
   onBall?: (event: BallEvent) => void
   onAfterBall?: (event: BallEvent, cycleBalls: readonly StoredBall[]) => void
 }
@@ -30,6 +37,11 @@ export function createMatchSimulator({
   intervalMs = 2500,
   deferCommentary = false,
   producerLock,
+  clock = {
+    now: () => Date.now(),
+    setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
+    clearTimeout: (id) => globalThis.clearTimeout(id),
+  },
   onBall,
   onAfterBall,
 }: MatchSimulatorOptions): MatchSimulator {
@@ -129,19 +141,20 @@ export function createMatchSimulator({
 
   function scheduleNext(): void {
     if (!running || timer) return
-    const now = Date.now()
+    const now = clock.now()
     if (nextTickAt === 0) {
       nextTickAt = now + intervalMs
     }
     const delayMs = Math.max(5, nextTickAt - now)
-    timer = setTimeout(() => {
+    timer = clock.setTimeout(() => {
       timer = null
       if (!running || stepping) return
       stepping = true
       nextTickAt += intervalMs
-      if (nextTickAt < Date.now() - intervalMs) {
+      const tickNow = clock.now()
+      if (nextTickAt < tickNow - intervalMs) {
         // After a long stall, catch up smoothly without queuing an unbounded burst.
-        nextTickAt = Date.now()
+        nextTickAt = tickNow
       }
       tryStep()
         .catch((error) => {
@@ -154,7 +167,9 @@ export function createMatchSimulator({
           }
         })
     }, delayMs)
-    timer.unref?.()
+    if (typeof (timer as { unref?: () => void }).unref === 'function') {
+      ;(timer as { unref: () => void }).unref()
+    }
   }
 
   function start(): void {
@@ -168,7 +183,7 @@ export function createMatchSimulator({
     running = false
     nextTickAt = 0
     if (timer) {
-      clearTimeout(timer)
+      clock.clearTimeout(timer)
       timer = null
     }
     if (producerLock) {

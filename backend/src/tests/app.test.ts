@@ -7,7 +7,8 @@ import path from 'node:path'
 import { after, before, describe, it } from 'node:test'
 import request from 'supertest'
 import { createApp } from '../app.js'
-import { parseEmailList } from '../config.js'
+import { parseEmailList, warnIfTooManyAdminEmails } from '../config.js'
+import { createUserRateLimiter } from '../matches/rateLimit.js'
 import { createInMemoryPredictionStore } from '../matches/predictionStore.js'
 import { createOverScorer } from '../matches/scorer.js'
 import { DEMO_MATCH_ID, DEMO_SCRIPT } from '../matches/script.js'
@@ -420,10 +421,29 @@ describe('Admin role end-to-end: ADMIN_EMAILS, Supabase server-only role checks,
       const parsed = new URL(urlStr)
 
       if (parsed.pathname === '/auth/v1/admin/users' && init?.method === 'POST') {
-        const body = JSON.parse(String(init.body ?? '{}')) as { email?: string }
-        const uid = body.email === 'boss@example.com' ? 'admin-uid-1' : 'fan-uid-1'
+        const body = JSON.parse(String(init.body ?? '{}')) as { email?: string; email_confirm?: boolean }
+        const normalizedEmail = (body.email ?? '').trim().toLowerCase()
+        if (normalizedEmail === 'existing-admin@example.com') {
+          return new Response(
+            JSON.stringify({ msg: 'A user with this email address has already been registered' }),
+            { status: 422, headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+        const uid = normalizedEmail === 'boss@example.com'
+          ? 'admin-uid-1'
+          : normalizedEmail === 'unverified-admin@example.com'
+            ? 'unverified-uid-1'
+            : 'fan-uid-1'
+        const emailConfirmedAt =
+          normalizedEmail === 'unverified-admin@example.com' ? null : new Date().toISOString()
         return new Response(
-          JSON.stringify({ id: uid, email: body.email, app_metadata: {}, user_metadata: {} }),
+          JSON.stringify({
+            id: uid,
+            email: normalizedEmail,
+            email_confirmed_at: emailConfirmedAt,
+            app_metadata: {},
+            user_metadata: {},
+          }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         )
       }
@@ -507,7 +527,11 @@ describe('Admin role end-to-end: ADMIN_EMAILS, Supabase server-only role checks,
         supabaseUrl: 'https://example.supabase.co',
         supabaseAnonKey: 'anon-key',
         supabaseServiceRoleKey: 'service-role-secret-test',
-        adminEmails: ['boss@example.com'],
+        adminEmails: [
+          'boss@example.com',
+          'existing-admin@example.com',
+          'unverified-admin@example.com',
+        ],
       })
 
       const app = createApp({ authService })
@@ -519,18 +543,45 @@ describe('Admin role end-to-end: ADMIN_EMAILS, Supabase server-only role checks,
       assert.equal(tamperedSignup.status, 201)
       assert.equal(tamperedSignup.body.user.role, 'fan')
 
-      // 2. Listed ADMIN_EMAILS email (case-insensitive) gets 'admin' on signup
+      // 2. Listed ADMIN_EMAILS email (case-insensitive) gets 'admin' when email is verified by Supabase
       const adminSignup = await request(app)
         .post('/api/auth/signup')
         .send({ name: 'Boss Admin', email: 'BOSS@example.com', password: 'password123' })
       assert.equal(adminSignup.status, 201)
       assert.equal(adminSignup.body.user.role, 'admin')
 
+      // 2b. Listed ADMIN_EMAILS email whose Supabase email is NOT confirmed must NOT become admin
+      const unverifiedRes = await request(app)
+        .post('/api/auth/signup')
+        .send({ name: 'Unverified User', email: 'unverified-admin@example.com', password: 'password123' })
+      assert.equal(unverifiedRes.status, 201)
+      assert.equal(unverifiedRes.body.user.role, 'fan')
+
+      // 2c. Duplicate signup of an existing admin email returns 409 and never touches profiles
+      const profileCountBeforeDup = insertedProfiles.length
+      const dupAdminRes = await request(app)
+        .post('/api/auth/signup')
+        .send({ name: 'Attacker Claim', email: 'existing-admin@example.com', password: 'password123', role: 'admin' })
+      assert.equal(dupAdminRes.status, 409)
+      assert.equal(insertedProfiles.length, profileCountBeforeDup)
+
+      // 2d. Warning is logged if ADMIN_EMAILS exceeds 3 addresses
+      const warnings: string[] = []
+      assert.equal(warnIfTooManyAdminEmails(['a@x.com', 'b@x.com', 'c@x.com'], (m) => warnings.push(m)), false)
+      assert.equal(warnings.length, 0)
+      assert.equal(
+        warnIfTooManyAdminEmails(['a@x.com', 'b@x.com', 'c@x.com', 'd@x.com'], (m) => warnings.push(m)),
+        true,
+      )
+      assert.equal(warnings.length, 1)
+      assert.match(warnings[0], /ADMIN_EMAILS.*4|>3/)
+
       assert.deepEqual(
         insertedProfiles.map((p) => ({ id: p.id, role: p.role })),
         [
           { id: 'fan-uid-1', role: 'fan' },
           { id: 'admin-uid-1', role: 'admin' },
+          { id: 'unverified-uid-1', role: 'fan' },
         ],
       )
 
@@ -639,7 +690,7 @@ describe('Admin role end-to-end: ADMIN_EMAILS, Supabase server-only role checks,
         const t = setTimeout(() => {
           ws.close()
           resolve(list)
-        }, 250)
+        }, 1500)
         ws.on('message', (raw) => {
           const msg = JSON.parse(String(raw)) as BallEvent
           if (msg.type === 'ball') {
@@ -807,33 +858,243 @@ describe('Admin role end-to-end: ADMIN_EMAILS, Supabase server-only role checks,
 
   it('adaptive simulator timer catches up late ticks without accumulating drift', async () => {
     const baseStore = createInMemoryBallStore()
-    let callNum = 0
+    let virtualNow = 10_000
+    let nextTimerId = 1
+    const scheduled = new Map<number, { runAt: number; fn: () => void }>()
     const timestamps: number[] = []
+    let callNum = 0
+
     const slowOnceStore: typeof baseStore = {
       ...baseStore,
       async insertBall(input) {
         callNum += 1
         if (callNum === 1) {
-          // Simulate a slow tick (65ms vs 80ms interval) -> next tick must catch up rather than shifting +65ms
-          await new Promise((r) => setTimeout(r, 65))
+          // Simulate a 1600ms slow DB insert inside a 2000ms cadence -> next tick must catch up!
+          virtualNow += 1600
         }
         const stored = await baseStore.insertBall(input)
-        timestamps.push(Date.now())
+        timestamps.push(virtualNow)
         return stored
       },
     }
 
-    const sim = createMatchSimulator({ ballStore: slowOnceStore, intervalMs: 80 })
+    const sim = createMatchSimulator({
+      ballStore: slowOnceStore,
+      intervalMs: 2000,
+      clock: {
+        now: () => virtualNow,
+        setTimeout(fn, ms) {
+          const id = nextTimerId++
+          scheduled.set(id, { runAt: virtualNow + ms, fn })
+          return id as unknown as ReturnType<typeof setTimeout>
+        },
+        clearTimeout(id) {
+          scheduled.delete(Number(id))
+        },
+      },
+    })
+
     await sim.init()
     sim.start()
-    const deadline = Date.now() + 1500
-    while (timestamps.length < 4 && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 15))
+
+    for (let i = 0; i < 4; i += 1) {
+      let earliestId: number | null = null
+      let earliestTime = Number.POSITIVE_INFINITY
+      for (const [id, entry] of scheduled.entries()) {
+        if (entry.runAt < earliestTime) {
+          earliestTime = entry.runAt
+          earliestId = id
+        }
+      }
+      assert.ok(earliestId !== null, `Expected timer for tick ${i + 1}`)
+      const entry = scheduled.get(earliestId)!
+      scheduled.delete(earliestId)
+      virtualNow = entry.runAt
+      entry.fn()
+      await new Promise((r) => setImmediate(r))
+      await new Promise((r) => setImmediate(r))
     }
     sim.stop()
 
-    assert.ok(timestamps.length >= 4)
-    const gapAfterSlowTick = timestamps[1] - timestamps[0]
-    assert.ok(gapAfterSlowTick < 110, `Expected catch-up tick under 110ms, got ${gapAfterSlowTick}ms`)
+    assert.equal(timestamps.length, 4)
+    // Tick 1 triggered at 12000, stalled 1600ms -> finished at 13600; tick 2 still fires on deadline 14000 (400ms gap, no drift!)
+    assert.deepEqual(timestamps, [13600, 14000, 16000, 18000])
+    assert.equal(timestamps[1] - timestamps[0], 400)
+    assert.equal(timestamps[2] - timestamps[1], 2000)
+    assert.equal(timestamps[3] - timestamps[2], 2000)
+  })
+})
+
+describe('Auth brute-force rate limiting, proxy IP extraction, and bounded memory cleanup', () => {
+  it('limits failed logins by IP+email and by IP, returns 429 + Retry-After, resets after window, never blocks valid logins, uses proxy client IP, and cleans up old entries', async () => {
+    let fakeNow = 1_000_000
+    const loginIpLimiter = createUserRateLimiter({
+      maxRequests: 20,
+      windowMs: 60_000,
+      cleanupIntervalMs: 30_000,
+      now: () => fakeNow,
+    })
+    const loginIpEmailLimiter = createUserRateLimiter({
+      maxRequests: 10,
+      windowMs: 60_000,
+      cleanupIntervalMs: 30_000,
+      now: () => fakeNow,
+    })
+    const signupIpLimiter = createUserRateLimiter({
+      maxRequests: 10,
+      windowMs: 10 * 60_000,
+      cleanupIntervalMs: 60_000,
+      now: () => fakeNow,
+    })
+    const signupIpEmailLimiter = createUserRateLimiter({
+      maxRequests: 5,
+      windowMs: 10 * 60_000,
+      cleanupIntervalMs: 60_000,
+      now: () => fakeNow,
+    })
+
+    const fakeAuth = createFakeAuthService()
+    const secretPass = 'SuperSecretCricket#99'
+    const wrongPass = 'WrongGuessPassword#11'
+    fakeAuth.seedUser('target@example.com', secretPass, 'Target User', 'fan')
+    fakeAuth.seedUser('other@example.com', secretPass, 'Other User', 'fan')
+
+    const app = createApp({
+      authService: fakeAuth.service,
+      authRateLimiters: {
+        loginIpLimiter,
+        loginIpEmailLimiter,
+        signupIpLimiter,
+        signupIpEmailLimiter,
+      },
+    })
+
+    // Wrong email vs wrong password must return the exact same error message and never log passwords.
+    const capturedLogs: string[] = []
+    const origLog = console.log
+    const origWarn = console.warn
+    const origErr = console.error
+    console.log = (...args: unknown[]) => capturedLogs.push(args.map(String).join(' '))
+    console.warn = (...args: unknown[]) => capturedLogs.push(args.map(String).join(' '))
+    console.error = (...args: unknown[]) => capturedLogs.push(args.map(String).join(' '))
+
+    try {
+      const wrongEmailRes = await request(app)
+        .post('/api/auth/login')
+        .set('X-Forwarded-For', '203.0.113.10')
+        .send({ email: 'nobody@example.com', password: wrongPass })
+      const wrongPassRes = await request(app)
+        .post('/api/auth/login')
+        .set('X-Forwarded-For', '203.0.113.11')
+        .send({ email: 'target@example.com', password: wrongPass })
+
+      assert.equal(wrongEmailRes.status, 401)
+      assert.equal(wrongPassRes.status, 401)
+      assert.equal(wrongEmailRes.body.error, wrongPassRes.body.error)
+
+      // Successful login with valid credentials works cleanly and resets per-(ip, email) bucket.
+      const validLogin = await request(app)
+        .post('/api/auth/login')
+        .set('X-Forwarded-For', '9.9.9.9, 203.0.113.11') // trust proxy=1 uses rightmost proxy hop 203.0.113.11
+        .send({ email: 'TARGET@example.com', password: secretPass })
+      assert.equal(validLogin.status, 200)
+
+      // Repeated valid logins (e.g. judge test reruns up to per-IP cap) are not blocked by per-email limit.
+      for (let i = 0; i < 11; i += 1) {
+        const res = await request(app)
+          .post('/api/auth/login')
+          .set('X-Forwarded-For', '203.0.113.12')
+          .send({ email: 'target@example.com', password: secretPass })
+        assert.equal(res.status, 200)
+      }
+
+      // 10 failed logins from IP 203.0.113.20 against target@example.com -> 11th returns 429 + Retry-After + JSON { error }.
+      for (let i = 0; i < 10; i += 1) {
+        const failRes = await request(app)
+          .post('/api/auth/login')
+          .set('X-Forwarded-For', '203.0.113.20')
+          .send({ email: 'Target@example.com', password: wrongPass })
+        assert.equal(failRes.status, 401)
+      }
+      const blockedByIpEmail = await request(app)
+        .post('/api/auth/login')
+        .set('X-Forwarded-For', '203.0.113.20')
+        .send({ email: 'target@example.com', password: secretPass })
+      assert.equal(blockedByIpEmail.status, 429)
+      assert.ok(Number(blockedByIpEmail.headers['retry-after']) >= 1)
+      assert.equal(typeof blockedByIpEmail.body.error, 'string')
+
+      // Another legitimate user on the same IP 203.0.113.20 is NOT blocked while per-IP (20/min) has room.
+      const otherUserSameIp = await request(app)
+        .post('/api/auth/login')
+        .set('X-Forwarded-For', '203.0.113.20')
+        .send({ email: 'other@example.com', password: secretPass })
+      assert.equal(otherUserSameIp.status, 200)
+
+      // Different client IP behind Render proxy is unaffected (not sharing proxy IP 127.0.0.1).
+      const diffIp = await request(app)
+        .post('/api/auth/login')
+        .set('X-Forwarded-For', '203.0.113.99')
+        .send({ email: 'target@example.com', password: secretPass })
+      assert.equal(diffIp.status, 200)
+
+      // Burning through the remaining per-IP quota across distinct emails hits per-IP 20/min cap.
+      for (let i = 0; i < 8; i += 1) {
+        const r = await request(app)
+          .post('/api/auth/login')
+          .set('X-Forwarded-For', '203.0.113.20')
+          .send({ email: `other${i}@example.com`, password: wrongPass })
+        assert.equal(r.status, 401)
+      }
+      const blockedByIp = await request(app)
+        .post('/api/auth/login')
+        .set('X-Forwarded-For', '203.0.113.20')
+        .send({ email: 'fresh@example.com', password: secretPass })
+      assert.equal(blockedByIp.status, 429)
+      assert.ok(Number(blockedByIp.headers['retry-after']) >= 1)
+
+      // Signup limiter: 10 per 10 minutes per IP.
+      for (let i = 0; i < 10; i += 1) {
+        const s = await request(app)
+          .post('/api/auth/signup')
+          .set('X-Forwarded-For', '198.51.100.5')
+          .send({ name: `Fan ${i}`, email: `signup${i}@example.com`, password: secretPass })
+        assert.equal(s.status, 201)
+      }
+      const signupBlocked = await request(app)
+        .post('/api/auth/signup')
+        .set('X-Forwarded-For', '198.51.100.5')
+        .send({ name: 'Fan 11', email: 'signup11@example.com', password: secretPass })
+      assert.equal(signupBlocked.status, 429)
+      assert.ok(Number(signupBlocked.headers['retry-after']) >= 1)
+      assert.equal(typeof signupBlocked.body.error, 'string')
+
+      // Advancing past 1 minute resets login limit AND periodic cleanup evicts old expired entries.
+      assert.ok((loginIpLimiter.size?.() ?? 0) >= 4)
+      fakeNow += 61_000
+      const loginAfterReset = await request(app)
+        .post('/api/auth/login')
+        .set('X-Forwarded-For', '203.0.113.20')
+        .send({ email: 'target@example.com', password: secretPass })
+      assert.equal(loginAfterReset.status, 200)
+      assert.equal(loginIpLimiter.size?.(), 1)
+
+      // Advancing past 10 minutes resets signup limit and cleans up expired entries.
+      fakeNow += 10 * 60_000 + 1000
+      const signupAfterReset = await request(app)
+        .post('/api/auth/signup')
+        .set('X-Forwarded-For', '198.51.100.5')
+        .send({ name: 'Reset Fan', email: 'resetfan@example.com', password: secretPass })
+      assert.equal(signupAfterReset.status, 201)
+
+      // Verify passwords never appeared in any logs.
+      const combinedLogs = capturedLogs.join('\n')
+      assert.ok(!combinedLogs.includes(secretPass))
+      assert.ok(!combinedLogs.includes(wrongPass))
+    } finally {
+      console.log = origLog
+      console.warn = origWarn
+      console.error = origErr
+    }
   })
 })

@@ -40,6 +40,17 @@ export function parseEmailList(raw: string | undefined): string[] {
   )
 }
 
+export function warnIfTooManyAdminEmails(
+  adminEmails: readonly string[],
+  warnFn: (message: string) => void = console.warn,
+): boolean {
+  if (adminEmails.length <= 3) return false
+  warnFn(
+    `Security warning: ADMIN_EMAILS has ${adminEmails.length} addresses configured (>3). List only addresses you own and create admin accounts first.`,
+  )
+  return true
+}
+
 function readRequiredEnv(name: string): string {
   const value = process.env[name]?.trim()
   if (!value) {

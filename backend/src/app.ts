@@ -12,7 +12,7 @@ import { createInMemoryPredictionStore } from './matches/predictionStore.js'
 import { createUserRateLimiter, type UserRateLimiter } from './matches/rateLimit.js'
 import type { MatchSimulator } from './matches/simulator.js'
 import { createInMemoryBallStore } from './matches/store.js'
-import { createAuthRouter } from './routes/auth.js'
+import { createAuthRouter, type AuthRateLimiters } from './routes/auth.js'
 import { createMatchesRouter } from './routes/matches.js'
 import { validateRequestOrigin } from './origins.js'
 import {
@@ -47,6 +47,7 @@ export interface CreateAppOptions {
   simulatorEnabled?: boolean
   frontendDistPath?: string
   allowedOrigins?: string[]
+  authRateLimiters?: AuthRateLimiters
   getWsMetrics?: () => WsFanoutMetrics | undefined
 }
 
@@ -67,6 +68,7 @@ export function createApp({
   simulatorEnabled = true,
   frontendDistPath = DEFAULT_FRONTEND_DIST,
   allowedOrigins = [],
+  authRateLimiters,
   getWsMetrics,
 }: CreateAppOptions): Express {
   const app = express()
@@ -101,7 +103,7 @@ export function createApp({
     res.status(200).json({ status: 'ok' })
   })
 
-  app.use('/api/auth', createAuthRouter(authService, allowedOrigins))
+  app.use('/api/auth', createAuthRouter(authService, allowedOrigins, authRateLimiters))
   app.use(
     '/api/matches',
     createMatchesRouter({
