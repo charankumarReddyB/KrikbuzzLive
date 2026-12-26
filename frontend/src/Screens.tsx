@@ -501,7 +501,7 @@ export function Admin({
       const nextRunning = typeof res.running === 'boolean' ? res.running : action === 'start'
       setSimOverrideRunning(nextRunning)
       setSimMessage(`Simulator ${res.status} (running: ${String(nextRunning)})`)
-      await onRefresh?.()
+      void onRefresh?.()
     } catch (err) {
       setSimError(err instanceof Error ? err.message : 'Simulator request failed.')
     } finally {
