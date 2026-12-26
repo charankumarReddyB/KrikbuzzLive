@@ -227,6 +227,21 @@ export function createSupabaseBallStore(
         throw new AppError(500, 'Failed to save commentary.')
       }
     },
+
+    async pruneOldCycles(matchId: string, minCycleToKeep: number): Promise<number> {
+      if (minCycleToKeep <= 1) return 0
+      const { count, error } = await adminClient
+        .from('balls')
+        .delete({ count: 'exact' })
+        .eq('match_id', matchId)
+        .lt('cycle', minCycleToKeep)
+
+      if (error) {
+        console.warn('Failed to prune old cycles:', error.message)
+        return 0
+      }
+      return count ?? 0
+    },
   }
 }
 
@@ -280,6 +295,18 @@ export function createInMemoryBallStore(seed: StoredBall[] = [], maxRowsPerQuery
       if (target) {
         target.commentary = commentary
       }
+    },
+
+    async pruneOldCycles(matchId: string, minCycleToKeep: number): Promise<number> {
+      if (minCycleToKeep <= 1) return 0
+      let removed = 0
+      for (let i = rows.length - 1; i >= 0; i -= 1) {
+        if (rows[i].matchId === matchId && rows[i].cycle < minCycleToKeep) {
+          rows.splice(i, 1)
+          removed += 1
+        }
+      }
+      return removed
     },
   }
 }

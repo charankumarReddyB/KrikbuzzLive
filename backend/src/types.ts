@@ -180,6 +180,7 @@ export interface BallStore {
   getCurrentCycleBalls(matchId: string): Promise<{ cycle: number; lastSeq: number; balls: StoredBall[] }>
   insertBall(input: DeliveryInput): Promise<StoredBall>
   updateBallCommentary(seq: number, commentary: string): Promise<void>
+  pruneOldCycles?(matchId: string, minCycleToKeep: number): Promise<number>
 }
 
 export type PredictionBucket = '0-5' | '6-10' | '11+'

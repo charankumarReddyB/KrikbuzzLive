@@ -39,7 +39,8 @@ export function createMatchSimulator({
   let initialized = false
   let stepping = false
   let leader = !producerLock
-  let timer: ReturnType<typeof setInterval> | null = null
+  let running = false
+  let timer: ReturnType<typeof setTimeout> | null = null
   let inFlightOver: { cycle: number; over: number } | null = null
   let pendingRelease: Promise<void> | null = null
 
@@ -125,25 +126,38 @@ export function createMatchSimulator({
     return event
   }
 
-  function start(): void {
-    if (timer) return
-    timer = setInterval(() => {
-      if (stepping) return
+  function scheduleNext(delayMs: number): void {
+    if (!running || timer) return
+    timer = setTimeout(() => {
+      timer = null
+      if (!running || stepping) return
       stepping = true
+      const startedAt = Date.now()
       tryStep()
         .catch((error) => {
           console.error('Simulator step failed:', error)
         })
         .finally(() => {
           stepping = false
+          if (running) {
+            const elapsed = Date.now() - startedAt
+            scheduleNext(Math.max(100, intervalMs - elapsed))
+          }
         })
-    }, intervalMs)
+    }, delayMs)
     timer.unref?.()
   }
 
+  function start(): void {
+    if (running) return
+    running = true
+    scheduleNext(intervalMs)
+  }
+
   function stop(): void {
+    running = false
     if (timer) {
-      clearInterval(timer)
+      clearTimeout(timer)
       timer = null
     }
     if (producerLock) {
@@ -178,7 +192,7 @@ export function createMatchSimulator({
     tryStep,
     start,
     stop,
-    isRunning: () => timer !== null,
+    isRunning: () => running,
     isLeader: () => leader,
     isOverStarted,
   }

@@ -47,6 +47,7 @@ export interface WebSocketHub {
   broadcastCommentary(matchId: string, commentary: CommentaryPayload): void
   broadcastSummary(matchId: string, summary: InningsSummary): void
   broadcastMatches(matches: MatchSummary[], feedMeta?: ExternalFeedMeta): void
+  pruneReplayCacheBeforeCycle(matchId: string, minCycleToKeep: number): void
   getFanoutMetrics(): WsFanoutMetrics
   close(): Promise<void>
   clientCount(matchId?: string): number
@@ -534,6 +535,14 @@ export function attachWebSocketServer(
         sendToLiveGroup(group, payload)
       }
       publishCrossInstance({ originId: instanceId, kind: 'matches', matches, feedMeta })
+    },
+
+    pruneReplayCacheBeforeCycle(matchId: string, minCycleToKeep: number): void {
+      if (minCycleToKeep <= 1) return
+      const cache = replayCaches.get(matchId)
+      if (!cache || cache.entries.length === 0) return
+      if (cache.entries[0].event.cycle >= minCycleToKeep) return
+      cache.entries = cache.entries.filter((entry) => entry.event.cycle >= minCycleToKeep)
     },
 
     getFanoutMetrics(): WsFanoutMetrics {

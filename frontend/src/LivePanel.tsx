@@ -84,7 +84,7 @@ function BatterFigure({
 function Overlay({ ball, close }: { ball: string; close: () => void }) {
   const [label, color] = look[ball] ?? look['1']
   useEffect(() => {
-    const t = window.setTimeout(close, 1500)
+    const t = window.setTimeout(close, 1400)
     return () => window.clearTimeout(t)
   }, [ball, close])
 

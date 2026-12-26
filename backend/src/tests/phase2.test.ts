@@ -5,6 +5,7 @@ import request from 'supertest'
 import WebSocket from 'ws'
 import { createApp } from '../app.js'
 import { parseBooleanEnv } from '../config.js'
+import { createInMemoryPredictionStore } from '../matches/predictionStore.js'
 import { calculateScoreboard } from '../matches/scoreboard.js'
 import { DEMO_MATCH_ID, DEMO_SCRIPT } from '../matches/script.js'
 import { createMatchSimulator } from '../matches/simulator.js'
@@ -642,6 +643,90 @@ describe('Phase 2 pagination (>2500 balls), SIMULATOR_ENABLED, and DB failure sa
       } finally {
         for (const c of clients) c.ws.close()
       }
+    } finally {
+      await hub.close()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  })
+
+  it('pruning old demo cycles keeps WebSocket replay, predictions, and leaderboard intact', async () => {
+    // Seed 25 full cycles (650 balls) and settle a prediction in an old cycle (cycle 2) before pruning.
+    const totalCycles = 25
+    const seed: StoredBall[] = []
+    for (let c = 1; c <= totalCycles; c += 1) {
+      for (let i = 0; i < DEMO_SCRIPT.length; i += 1) {
+        seed.push({
+          ...DEMO_SCRIPT[i],
+          matchId: DEMO_MATCH_ID,
+          cycle: c,
+          seq: seed.length + 1,
+          createdAt: new Date(1700000000000 + seed.length * 1000).toISOString(),
+        })
+      }
+    }
+
+    const store = createInMemoryBallStore(seed)
+    const predStore = createInMemoryPredictionStore()
+    await predStore.createPrediction({
+      matchId: DEMO_MATCH_ID,
+      cycle: 2,
+      innings: 2,
+      over: 1,
+      userId: 'u1',
+      bucket: '6-10',
+    })
+    await predStore.settleOver({
+      matchId: DEMO_MATCH_ID,
+      cycle: 2,
+      innings: 2,
+      over: 1,
+      actualRuns: 8,
+      actualBucket: '6-10',
+      scoreForBucket: () => 10,
+    })
+
+    const server = http.createServer()
+    const hub = attachWebSocketServer(server, store)
+    const sim = createMatchSimulator({
+      ballStore: store,
+      intervalMs: 2500,
+      onBall: (event) => hub.broadcast(event),
+    })
+    await sim.init()
+    await new Promise<void>((resolve) => server.listen(0, resolve))
+    const addr = server.address()
+    const port = typeof addr === 'object' && addr ? addr.port : 0
+
+    try {
+      // Warm cache before pruning, then prune cycles < 6 (retaining cycles 6..25 = 520 balls).
+      const beforeClient = await connectWsClient(`ws://127.0.0.1:${port}/ws?matchId=demo&since=0`)
+      await beforeClient.waitForCount(totalCycles * DEMO_SCRIPT.length, 4000)
+      beforeClient.ws.close()
+
+      const removed = await store.pruneOldCycles!(DEMO_MATCH_ID, 6)
+      assert.equal(removed, 5 * DEMO_SCRIPT.length)
+      hub.pruneReplayCacheBeforeCycle(DEMO_MATCH_ID, 6)
+
+      // Retained balls replay strictly in order from cycle 6 + accept new cycle 26 live delivery.
+      const expectedRetained = 20 * DEMO_SCRIPT.length
+      const afterClient = await connectWsClient(`ws://127.0.0.1:${port}/ws?matchId=demo&since=0`)
+      try {
+        const replayed = await afterClient.waitForCount(expectedRetained, 4000)
+        assert.equal(replayed[0].cycle, 6)
+        assert.equal(replayed[replayed.length - 1].cycle, 25)
+
+        await sim.step() // cycle 26 ball 1
+        const withLive = await afterClient.waitForCount(expectedRetained + 1, 2000)
+        assert.equal(withLive[withLive.length - 1].cycle, 26)
+        assert.equal(withLive[withLive.length - 1].seq, totalCycles * DEMO_SCRIPT.length + 1)
+      } finally {
+        afterClient.ws.close()
+      }
+
+      // Leaderboard from settled cycle 2 predictions remains 100% preserved after cycle 2 balls were pruned.
+      const lb = await predStore.getLeaderboard(DEMO_MATCH_ID)
+      assert.equal(lb.length, 1)
+      assert.equal(lb[0].points, 10)
     } finally {
       await hub.close()
       await new Promise<void>((resolve) => server.close(() => resolve()))

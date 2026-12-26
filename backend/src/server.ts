@@ -96,11 +96,32 @@ const scorer = config.simulatorEnabled
 const instanceId = crypto.randomUUID()
 let activeLock: ProducerLock | undefined
 
+const RETAINED_DEMO_CYCLES = 20
+let lastPrunedMinCycle = 0
+
+async function pruneRolledDemoHistory(currentCycle: number): Promise<void> {
+  const targetKeepCycle = currentCycle - RETAINED_DEMO_CYCLES + 1
+  if (targetKeepCycle <= 1 || targetKeepCycle <= lastPrunedMinCycle || !ballStore.pruneOldCycles) return
+  const unsettled = await predictionStore.getUnsettledOvers(DEMO_MATCH_ID).catch(() => [])
+  const minUnsettledCycle = unsettled.reduce(
+    (min, item) => (item.cycle < min ? item.cycle : min),
+    targetKeepCycle,
+  )
+  const safeKeepCycle = Math.min(targetKeepCycle, minUnsettledCycle)
+  if (safeKeepCycle <= 1 || safeKeepCycle <= lastPrunedMinCycle) return
+  const removed = await ballStore.pruneOldCycles(DEMO_MATCH_ID, safeKeepCycle)
+  lastPrunedMinCycle = safeKeepCycle
+  wsHub?.pruneReplayCacheBeforeCycle(DEMO_MATCH_ID, safeKeepCycle)
+  if (removed > 0) {
+    console.log(`Pruned ${removed} old demo deliveries before cycle ${safeKeepCycle} (retaining ${RETAINED_DEMO_CYCLES} rolling cycles).`)
+  }
+}
+
 const simulator = config.simulatorEnabled
   ? createMatchSimulator({
       ballStore,
       matchId: DEMO_MATCH_ID,
-      intervalMs: 2900,
+      intervalMs: 2550,
       deferCommentary: true,
       producerLock: {
         kind: 'supabase',
@@ -115,6 +136,11 @@ const simulator = config.simulatorEnabled
         scorer?.scheduleSettle(event, cycleBalls)
         commentaryWorker.scheduleCommentary(event)
         summaryWorker.maybeGenerateForBall(event, cycleBalls)
+        if (event.overNumber === 0 && event.ballInOver === 1 && event.cycle > RETAINED_DEMO_CYCLES) {
+          void pruneRolledDemoHistory(event.cycle).catch((error) => {
+            console.warn('Rolling demo history prune skipped:', error)
+          })
+        }
       },
     })
   : undefined
@@ -206,6 +232,8 @@ async function start(): Promise<void> {
     const current = await ballStore.getCurrentCycleBalls(DEMO_MATCH_ID)
     if (current.balls.length === 0) {
       await simulator.step()
+    } else if (current.cycle > RETAINED_DEMO_CYCLES) {
+      await pruneRolledDemoHistory(current.cycle)
     }
 
     simulator.start()
@@ -234,7 +262,11 @@ async function start(): Promise<void> {
         if (fingerprint === lastFingerprint) return
         lastFingerprint = fingerprint
         const current = await ballStore.getCurrentCycleBalls(DEMO_MATCH_ID)
-        const demoMatch = buildDemoMatchSummary(current.balls, current.lastSeq, current.cycle)
+        const demoMatch = {
+          ...buildDemoMatchSummary(current.balls, current.lastSeq, current.cycle),
+          simulatorRunning: Boolean(simulator?.isRunning()),
+          simulatorEnabled: config.simulatorEnabled,
+        }
         wsHub.broadcastMatches([demoMatch, ...liveMatches], nextMeta)
       } catch (error) {
         console.warn('Live cricket push refresh failed:', error)
