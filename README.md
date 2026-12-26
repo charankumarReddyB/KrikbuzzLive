@@ -62,14 +62,14 @@ Browser (React 19 + Vite SPA on Vercel)
 
 ## Test Accounts
 
-Demo accounts for judging only. Roles are verified strictly on the server from Postgres `public.profiles` (locked down with Row Level Security and no client writes); client-supplied roles on signup and tampered tokens/storage are always rejected or ignored.
+Demo accounts for judging only (anyone can also create a fresh Fan account via `#/signup` or **Continue with Google**). Roles are verified strictly on the server from Postgres `public.profiles` (locked down with Row Level Security and no client writes); client-supplied roles on signup and tampered tokens/storage are always rejected or ignored.
 
 | Role | Email | Password |
 |---|---|---|
-| Fan | FAN_EMAIL_HERE | FAN_PASSWORD_HERE |
+| Fan | judge.fan@krikbuzzlive.com | KrikbuzzFan#2026 |
 | Admin | judge.admin@krikbuzzlive.com | KrikbuzzAdmin#2026 |
 
-- **Admin display name:** `Judge Admin`
+- **Display names:** `Judge Fan` (Fan) · `Judge Admin` (Admin)
 - **How to test roles:** Sign in with the Fan account—no `Admin` link appears, `#/profile` shows `Account Role: Fan`, opening `#/admin` shows `Admin access required`, and calling `POST /api/matches/demo/simulate` (even via DevTools console) returns **HTTP `403`**. Sign out and sign in with the Admin account—header and sidebar display the `ADMIN` badge, `Admin` nav link appears, and `#/admin` shows simulator status, cycle, latest `seq`, and working Start/Stop buttons (`HTTP 200`).
 
 ## Setup From a Fresh Clone
