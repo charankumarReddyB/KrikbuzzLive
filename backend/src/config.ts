@@ -25,6 +25,7 @@ export interface AppConfig {
   frontendOrigins: string[]
   adminEmails: string[]
   redisUrl?: string
+  demoRetentionCycles: number
 }
 
 export function parseEmailList(raw: string | undefined): string[] {
@@ -53,6 +54,19 @@ export function parseBooleanEnv(name: string, defaultValue: boolean, env: NodeJS
   if (raw === 'true' || raw === '1' || raw === 'yes') return true
   if (raw === 'false' || raw === '0' || raw === 'no') return false
   throw new Error(`Invalid boolean environment variable ${name}: ${env[name]}`)
+}
+
+export function parseDemoRetentionCycles(
+  raw: string | undefined,
+  defaultValue = 4,
+): number {
+  const trimmed = raw?.trim()
+  if (!trimmed) return defaultValue
+  const parsed = Number(trimmed)
+  if (!Number.isInteger(parsed) || parsed < 1) {
+    throw new Error(`Invalid DEMO_RETENTION_CYCLES environment variable (must be integer >= 1): ${raw}`)
+  }
+  return parsed
 }
 
 export function loadConfig(): AppConfig {
@@ -117,5 +131,6 @@ export function loadConfig(): AppConfig {
     frontendOrigins: parseAllowedOrigins(process.env.FRONTEND_ORIGIN),
     adminEmails: parseEmailList(process.env.ADMIN_EMAILS),
     redisUrl: process.env.REDIS_URL?.trim() || undefined,
+    demoRetentionCycles: parseDemoRetentionCycles(process.env.DEMO_RETENTION_CYCLES, 4),
   }
 }

@@ -16,6 +16,7 @@ import { createSupabasePredictionStore } from './matches/predictionStore.js'
 import { createUserRateLimiter } from './matches/rateLimit.js'
 import { createOverScorer } from './matches/scorer.js'
 import { DEMO_MATCH_ID } from './matches/script.js'
+import { pruneDemoHistoryCycles } from './matches/retention.js'
 import { createMatchSimulator } from './matches/simulator.js'
 import { createSupabaseBallStore } from './matches/store.js'
 import { createSupabaseAuthService } from './supabase.js'
@@ -96,24 +97,25 @@ const scorer = config.simulatorEnabled
 const instanceId = crypto.randomUUID()
 let activeLock: ProducerLock | undefined
 
-const RETAINED_DEMO_CYCLES = 20
 let lastPrunedMinCycle = 0
 
 async function pruneRolledDemoHistory(currentCycle: number): Promise<void> {
-  const targetKeepCycle = currentCycle - RETAINED_DEMO_CYCLES + 1
-  if (targetKeepCycle <= 1 || targetKeepCycle <= lastPrunedMinCycle || !ballStore.pruneOldCycles) return
-  const unsettled = await predictionStore.getUnsettledOvers(DEMO_MATCH_ID).catch(() => [])
-  const minUnsettledCycle = unsettled.reduce(
-    (min, item) => (item.cycle < min ? item.cycle : min),
-    targetKeepCycle,
-  )
-  const safeKeepCycle = Math.min(targetKeepCycle, minUnsettledCycle)
-  if (safeKeepCycle <= 1 || safeKeepCycle <= lastPrunedMinCycle) return
-  const removed = await ballStore.pruneOldCycles(DEMO_MATCH_ID, safeKeepCycle)
-  lastPrunedMinCycle = safeKeepCycle
-  wsHub?.pruneReplayCacheBeforeCycle(DEMO_MATCH_ID, safeKeepCycle)
-  if (removed > 0) {
-    console.log(`Pruned ${removed} old demo deliveries before cycle ${safeKeepCycle} (retaining ${RETAINED_DEMO_CYCLES} rolling cycles).`)
+  const result = await pruneDemoHistoryCycles({
+    ballStore,
+    predictionStore,
+    matchId: DEMO_MATCH_ID,
+    currentCycle,
+    retainedCycles: config.demoRetentionCycles,
+    lastPrunedMinCycle,
+    wsHub,
+  })
+  if (result.keptFromCycle > lastPrunedMinCycle) {
+    lastPrunedMinCycle = result.keptFromCycle
+  }
+  if (result.removed > 0) {
+    console.log(
+      `Pruned ${result.removed} old demo deliveries before cycle ${result.keptFromCycle} (retaining ${config.demoRetentionCycles} rolling cycles).`,
+    )
   }
 }
 
@@ -136,7 +138,7 @@ const simulator = config.simulatorEnabled
         scorer?.scheduleSettle(event, cycleBalls)
         commentaryWorker.scheduleCommentary(event)
         summaryWorker.maybeGenerateForBall(event, cycleBalls)
-        if (event.overNumber === 0 && event.ballInOver === 1 && event.cycle > RETAINED_DEMO_CYCLES) {
+        if (event.overNumber === 0 && event.ballInOver === 1 && event.cycle > config.demoRetentionCycles) {
           void pruneRolledDemoHistory(event.cycle).catch((error) => {
             console.warn('Rolling demo history prune skipped:', error)
           })
@@ -232,7 +234,7 @@ async function start(): Promise<void> {
     const current = await ballStore.getCurrentCycleBalls(DEMO_MATCH_ID)
     if (current.balls.length === 0) {
       await simulator.step()
-    } else if (current.cycle > RETAINED_DEMO_CYCLES) {
+    } else if (current.cycle > config.demoRetentionCycles) {
       await pruneRolledDemoHistory(current.cycle)
     }
 

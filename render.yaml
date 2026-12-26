@@ -11,6 +11,8 @@ services:
         value: production
       - key: SIMULATOR_ENABLED
         value: "true"
+      - key: DEMO_RETENTION_CYCLES
+        value: "4"
       - key: SUPABASE_URL
         sync: false
       - key: SUPABASE_ANON_KEY

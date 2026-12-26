@@ -4,8 +4,11 @@ import { after, before, describe, it } from 'node:test'
 import request from 'supertest'
 import WebSocket from 'ws'
 import { createApp } from '../app.js'
-import { parseBooleanEnv } from '../config.js'
+import { parseBooleanEnv, parseDemoRetentionCycles } from '../config.js'
+import { createMatchAsker } from '../matches/ask.js'
+import { buildDeliveryKey, createInMemoryCommentaryStore } from '../matches/commentaryStore.js'
 import { createInMemoryPredictionStore } from '../matches/predictionStore.js'
+import { pruneDemoHistoryCycles } from '../matches/retention.js'
 import { calculateScoreboard } from '../matches/scoreboard.js'
 import { DEMO_MATCH_ID, DEMO_SCRIPT } from '../matches/script.js'
 import { createMatchSimulator } from '../matches/simulator.js'
@@ -731,5 +734,142 @@ describe('Phase 2 pagination (>2500 balls), SIMULATOR_ENABLED, and DB failure sa
       await hub.close()
       await new Promise<void>((resolve) => server.close(() => resolve()))
     }
+  })
+
+  it('DEMO_RETENTION_CYCLES defaults to 4, preserves unsettled prediction cycles, and leaves leaderboard, commentary, and Ask intact', async () => {
+    assert.equal(parseDemoRetentionCycles(undefined), 4)
+    assert.equal(parseDemoRetentionCycles(''), 4)
+    assert.equal(parseDemoRetentionCycles('4'), 4)
+    assert.equal(parseDemoRetentionCycles('7'), 7)
+    assert.throws(() => parseDemoRetentionCycles('0'), /DEMO_RETENTION_CYCLES/)
+    assert.throws(() => parseDemoRetentionCycles('-1'), /DEMO_RETENTION_CYCLES/)
+    assert.throws(() => parseDemoRetentionCycles('abc'), /DEMO_RETENTION_CYCLES/)
+
+    // Seed 8 full cycles (208 balls)
+    const totalCycles = 8
+    const seed: StoredBall[] = []
+    for (let c = 1; c <= totalCycles; c += 1) {
+      for (let i = 0; i < DEMO_SCRIPT.length; i += 1) {
+        seed.push({
+          ...DEMO_SCRIPT[i],
+          matchId: DEMO_MATCH_ID,
+          cycle: c,
+          seq: seed.length + 1,
+          createdAt: new Date(1700000000000 + seed.length * 1000).toISOString(),
+        })
+      }
+    }
+
+    const store = createInMemoryBallStore(seed)
+    const predStore = createInMemoryPredictionStore()
+    // Settled prediction in cycle 2 (should survive ball pruning) + unsettled prediction in cycle 4 (must block pruning cycle 4!)
+    await predStore.createPrediction({
+      matchId: DEMO_MATCH_ID,
+      cycle: 2,
+      innings: 2,
+      over: 1,
+      userId: 'u1',
+      bucket: '6-10',
+    })
+    await predStore.settleOver({
+      matchId: DEMO_MATCH_ID,
+      cycle: 2,
+      innings: 2,
+      over: 1,
+      actualRuns: 8,
+      actualBucket: '6-10',
+      scoreForBucket: () => 10,
+    })
+    await predStore.createPrediction({
+      matchId: DEMO_MATCH_ID,
+      cycle: 4,
+      innings: 2,
+      over: 2,
+      userId: 'u2',
+      bucket: '0-5',
+    })
+
+    // Cache commentary for cycle 1 / delivery key to prove it is independent of ball pruning
+    const commentaryStore = createInMemoryCommentaryStore()
+    const deliveryKey = buildDeliveryKey(seed[0])
+    await commentaryStore.save({
+      deliveryKey,
+      matchId: DEMO_MATCH_ID,
+      commentary: 'Crisp drive cleanly timed!',
+      source: 'ai',
+    })
+
+    // Fail-safe check: transient error fetching unsettled overs must skip pruning rather than risking cycle 4
+    await assert.rejects(
+      () =>
+        pruneDemoHistoryCycles({
+          ballStore: store,
+          predictionStore: {
+            async getUnsettledOvers() {
+              throw new Error('temporary db glitch')
+            },
+          },
+          matchId: DEMO_MATCH_ID,
+          currentCycle: 8,
+          retainedCycles: 4,
+        }),
+      /temporary db glitch/,
+    )
+    assert.equal((await store.getBallsSince(DEMO_MATCH_ID, 0)).length, totalCycles * DEMO_SCRIPT.length)
+
+    // With unsettled cycle 4, targetKeepCycle is 5 (8 - 4 + 1) so safeKeepCycle stops at 4 (keeps 4..8 = 5 cycles)
+    const firstPrune = await pruneDemoHistoryCycles({
+      ballStore: store,
+      predictionStore: predStore,
+      matchId: DEMO_MATCH_ID,
+      currentCycle: 8,
+      retainedCycles: 4,
+    })
+    assert.equal(firstPrune.keptFromCycle, 4)
+    assert.equal(firstPrune.removed, 3 * DEMO_SCRIPT.length)
+    const afterFirst = await store.getBallsSince(DEMO_MATCH_ID, 0)
+    assert.equal(afterFirst.length, 5 * DEMO_SCRIPT.length)
+    assert.equal(afterFirst[0].cycle, 4)
+
+    // Settle cycle 4, then prune at cycle 8 with retainedCycles = 4: keeps exactly cycles 5, 6, 7, 8 (4 cycles = 104 balls)
+    await predStore.settleOver({
+      matchId: DEMO_MATCH_ID,
+      cycle: 4,
+      innings: 2,
+      over: 2,
+      actualRuns: 4,
+      actualBucket: '0-5',
+      scoreForBucket: () => 10,
+    })
+    const secondPrune = await pruneDemoHistoryCycles({
+      ballStore: store,
+      predictionStore: predStore,
+      matchId: DEMO_MATCH_ID,
+      currentCycle: 8,
+      retainedCycles: 4,
+      lastPrunedMinCycle: firstPrune.keptFromCycle,
+    })
+    assert.equal(secondPrune.keptFromCycle, 5)
+    assert.equal(secondPrune.removed, 1 * DEMO_SCRIPT.length)
+
+    const retainedBalls = await store.getBallsSince(DEMO_MATCH_ID, 0)
+    assert.equal(retainedBalls.length, 4 * DEMO_SCRIPT.length)
+    assert.equal(retainedBalls[0].cycle, 5)
+    assert.equal(retainedBalls[retainedBalls.length - 1].cycle, 8)
+
+    // Leaderboard keeps settled points from both pruned cycles (cycle 2 and cycle 4)
+    const lb = await predStore.getLeaderboard(DEMO_MATCH_ID)
+    assert.equal(lb.length, 2)
+    assert.equal(lb.reduce((sum, row) => sum + row.points, 0), 20)
+
+    // Commentary cache stays intact and reusable for matching deliveries in retained cycles
+    const cachedLine = await commentaryStore.getByKey(deliveryKey)
+    assert.equal(cachedLine?.commentary, 'Crisp drive cleanly timed!')
+
+    // Ask the Match still computes exact Cycle 8 ground truth
+    const asker = createMatchAsker({ ballStore: store })
+    const askResult = await asker.ask(DEMO_MATCH_ID, 'What is the current score?')
+    assert.equal(askResult.cycle, 8)
+    assert.match(askResult.answer, /Cycle 8/)
   })
 })
