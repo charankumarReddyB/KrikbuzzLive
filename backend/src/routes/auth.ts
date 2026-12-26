@@ -19,12 +19,10 @@ function readHeaderIp(value: string | string[] | undefined): string {
 }
 
 export function extractClientIp(req: Request): string {
-  // Behind Render's Cloudflare + internal proxy chain, CF-Connecting-IP / True-Client-IP
-  // carry the true visitor IP, whereas a single proxy hop in req.ip may reflect an edge proxy.
+  // Behind Render's Cloudflare proxy, CF-Connecting-IP carries the real visitor IP;
+  // fall back to Express req.ip (never trust True-Client-IP).
   const cfIp = readHeaderIp(req.headers['cf-connecting-ip'])
   if (cfIp) return cfIp
-  const trueClientIp = readHeaderIp(req.headers['true-client-ip'])
-  if (trueClientIp) return trueClientIp
 
   const raw = req.ip || req.socket?.remoteAddress || 'unknown'
   const normalized = raw.trim()
@@ -51,13 +49,13 @@ export function createAuthRouter(
 
   // Generous brute-force limits so legitimate users and automated judge tests never hit 429:
   // ~20 login attempts/min per IP, ~10 failed attempts/min per (IP + email);
-  // ~10 signups/10min per IP, ~5 signups/10min per (IP + email).
+  // 100 signups/10min per IP, 5 signups/10min per (IP + email).
   const loginIpLimiter =
     rateLimiters?.loginIpLimiter ?? createUserRateLimiter({ maxRequests: 20, windowMs: 60_000 })
   const loginIpEmailLimiter =
     rateLimiters?.loginIpEmailLimiter ?? createUserRateLimiter({ maxRequests: 10, windowMs: 60_000 })
   const signupIpLimiter =
-    rateLimiters?.signupIpLimiter ?? createUserRateLimiter({ maxRequests: 10, windowMs: 10 * 60_000 })
+    rateLimiters?.signupIpLimiter ?? createUserRateLimiter({ maxRequests: 100, windowMs: 10 * 60_000 })
   const signupIpEmailLimiter =
     rateLimiters?.signupIpEmailLimiter ?? createUserRateLimiter({ maxRequests: 5, windowMs: 10 * 60_000 })
 

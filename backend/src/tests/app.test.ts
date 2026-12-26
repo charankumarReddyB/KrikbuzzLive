@@ -941,7 +941,7 @@ describe('Auth brute-force rate limiting, proxy IP extraction, and bounded memor
       now: () => fakeNow,
     })
     const signupIpLimiter = createUserRateLimiter({
-      maxRequests: 10,
+      maxRequests: 100,
       windowMs: 10 * 60_000,
       cleanupIntervalMs: 60_000,
       now: () => fakeNow,
@@ -1061,6 +1061,23 @@ describe('Auth brute-force rate limiting, proxy IP extraction, and bounded memor
         .send({ email: 'target@example.com', password: secretPass })
       assert.equal(blockedAcrossRotatingProxies.status, 429)
 
+      // Spoofed True-Client-IP must be ignored and cannot bypass the rate-limit key.
+      for (let i = 0; i < 10; i += 1) {
+        const failRes = await request(app)
+          .post('/api/auth/login')
+          .set('True-Client-IP', `198.51.100.${150 + i}`)
+          .set('X-Forwarded-For', '203.0.113.55')
+          .send({ email: 'spoofcheck@example.com', password: wrongPass })
+        assert.equal(failRes.status, 401)
+      }
+      const blockedDespiteTrueClientIp = await request(app)
+        .post('/api/auth/login')
+        .set('True-Client-IP', '198.51.100.250')
+        .set('X-Forwarded-For', '203.0.113.55')
+        .send({ email: 'spoofcheck@example.com', password: wrongPass })
+      assert.equal(blockedDespiteTrueClientIp.status, 429)
+      assert.ok(Number(blockedDespiteTrueClientIp.headers['retry-after']) >= 1)
+
       // Burning through the remaining per-IP quota across distinct emails hits per-IP 20/min cap.
       for (let i = 0; i < 8; i += 1) {
         const r = await request(app)
@@ -1076,8 +1093,30 @@ describe('Auth brute-force rate limiting, proxy IP extraction, and bounded memor
       assert.equal(blockedByIp.status, 429)
       assert.ok(Number(blockedByIp.headers['retry-after']) >= 1)
 
-      // Signup limiter: 10 per 10 minutes per IP.
-      for (let i = 0; i < 10; i += 1) {
+      // Signup limiter: creating 30 different accounts quickly from one IP works cleanly (limit 100/10min per IP),
+      // while exceeding 100 per IP or 5 per (ip|email) returns 429.
+      for (let i = 0; i < 30; i += 1) {
+        const s = await request(app)
+          .post('/api/auth/signup')
+          .set('X-Forwarded-For', '198.51.100.5')
+          .send({ name: `Fan ${i}`, email: `signup${i}@example.com`, password: secretPass })
+        assert.equal(s.status, 201)
+      }
+      for (let i = 0; i < 5; i += 1) {
+        const sameEmail = await request(app)
+          .post('/api/auth/signup')
+          .set('X-Forwarded-For', '198.51.100.6')
+          .send({ name: 'Dup Fan', email: 'same@example.com', password: 'short' })
+        assert.equal(sameEmail.status, 400)
+      }
+      const signupIpEmailBlocked = await request(app)
+        .post('/api/auth/signup')
+        .set('X-Forwarded-For', '198.51.100.6')
+        .send({ name: 'Dup Fan', email: 'same@example.com', password: secretPass })
+      assert.equal(signupIpEmailBlocked.status, 429)
+      assert.ok(Number(signupIpEmailBlocked.headers['retry-after']) >= 1)
+
+      for (let i = 30; i < 100; i += 1) {
         const s = await request(app)
           .post('/api/auth/signup')
           .set('X-Forwarded-For', '198.51.100.5')
@@ -1087,7 +1126,7 @@ describe('Auth brute-force rate limiting, proxy IP extraction, and bounded memor
       const signupBlocked = await request(app)
         .post('/api/auth/signup')
         .set('X-Forwarded-For', '198.51.100.5')
-        .send({ name: 'Fan 11', email: 'signup11@example.com', password: secretPass })
+        .send({ name: 'Fan 101', email: 'signup101@example.com', password: secretPass })
       assert.equal(signupBlocked.status, 429)
       assert.ok(Number(signupBlocked.headers['retry-after']) >= 1)
       assert.equal(typeof signupBlocked.body.error, 'string')
@@ -1119,5 +1158,32 @@ describe('Auth brute-force rate limiting, proxy IP extraction, and bounded memor
       console.warn = origWarn
       console.error = origErr
     }
+  })
+
+  it('default signup limiter allows 30 different accounts quickly from one IP while keeping 5 per ip|email', async () => {
+    const defaultAuth = createFakeAuthService()
+    const defaultApp = createApp({ authService: defaultAuth.service })
+
+    for (let i = 0; i < 30; i += 1) {
+      const res = await request(defaultApp)
+        .post('/api/auth/signup')
+        .set('CF-Connecting-IP', '198.51.100.88')
+        .send({ name: `Judge User ${i}`, email: `judge${i}@example.com`, password: 'JudgePassword#2026' })
+      assert.equal(res.status, 201)
+    }
+
+    for (let i = 0; i < 5; i += 1) {
+      const res = await request(defaultApp)
+        .post('/api/auth/signup')
+        .set('CF-Connecting-IP', '198.51.100.88')
+        .send({ name: 'Judge Burst', email: 'burst@example.com', password: 'short' })
+      assert.equal(res.status, 400)
+    }
+    const blockedSameEmail = await request(defaultApp)
+      .post('/api/auth/signup')
+      .set('CF-Connecting-IP', '198.51.100.88')
+      .send({ name: 'Judge Burst', email: 'burst@example.com', password: 'JudgePassword#2026' })
+    assert.equal(blockedSameEmail.status, 429)
+    assert.ok(Number(blockedSameEmail.headers['retry-after']) >= 1)
   })
 })

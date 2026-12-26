@@ -187,7 +187,7 @@ node scripts/ws-since-modes-live.mjs https://krikbuzzlive-bntu.onrender.com --fr
 
 ## Known Limits
 
-- **No per-account lockout on login:** Login and signup protection uses sliding-window limits keyed by proxy-verified client IP + lowercase email (`10` failed logins/min; `5` signups/10 min) and looser per-IP caps (`20` logins/min; `10` signups/10 min), rather than global persistent account lockouts across IPs.
+- **No per-account lockout on login:** Login and signup protection uses sliding-window limits keyed by proxy-verified client IP + lowercase email (`10` failed logins/min; `5` signups/10 min) and looser per-IP caps (`20` logins/min; `100` signups/10 min), rather than global persistent account lockouts across IPs.
 - **In-memory per-instance rate limiters:** Auth, Chat (`5 req / 10s`), and Ask (`6 req / 10s`) rate limiters run in bounded in-memory Maps with periodic cleanup of expired entries inside each server instance rather than sharing state across multiple instances.
 - **Single-process WebSocket fan-out (default):** Without optional `REDIS_URL` configured, WebSocket hub fan-out and replay caching run inside one Node process.
 - **Rolling demo history & `since=0` trade-off:** The demo simulator retains a rolling window (`DEMO_RETENTION_CYCLES=4`, `~78–104` balls) plus any cycle with unsettled predictions (settled points in `public.predictions`, cached commentary, and current-cycle Ask stats remain intact). Because `?since=0` strictly delivers history before live balls, initial joins without backlog omit `since` (`p50 175–666ms` after open).
