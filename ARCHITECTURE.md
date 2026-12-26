@@ -29,10 +29,10 @@ This document describes the deployed architecture, database schema, realtime dat
             Auth + RLS DB  │   AI Keys    │   API Keys     │        │ REDIS_URL
                            ▼              ▼                ▼        ▼
              ┌──────────────────┐  ┌─────────────┐  ┌──────────┐  ┌──────────────┐
-             │     Supabase     │  │  Groq (20b) │  │Cricket-  │  │ Redis Pub/Sub│
-             │ Postgres + Auth  │  │   & Gemini  │  │ Data.org │  │ & Lock Bus   │
-             │ (RLS locked down)│  │ 3.5-flash-  │  │ (Cached  │  │ (Multi-node  │
-             │                  │  │    lite     │  │  <100/d) │  │   WS fanout) │
+             │     Supabase     │  │Google Gemini│  │Cricket-  │  │ Redis Pub/Sub│
+             │ Postgres + Auth  │  │ 3.5-flash-  │  │ Data.org │  │ & Lock Bus   │
+             │ (RLS locked down)│  │    lite     │  │ (Cached  │  │ (Multi-node  │
+             │                  │  │ (Server Key)│  │  <100/d) │  │   WS fanout) │
              └──────────────────┘  └─────────────┘  └──────────┘  └──────────────┘
 ```
 
@@ -72,7 +72,7 @@ Every table enables **Row Level Security (RLS)**, revokes all SQL privileges fro
    - If Redis is active (`REDIS_URL`), publishes the event to peer instances via `backend/src/matches/pubsub.ts`.
 5. **Non-blocking downstream workers (`backend/src/server.ts` `onAfterBall`):**
    - **Prediction scorer (`backend/src/matches/scorer.ts`):** When `evaluateOver(...)` reports 6 legal balls complete, `settleCompletedOver` scores pending predictions asynchronously (`10` exact / `3` adjacent / `0` otherwise) with exponential backoff retry on DB error, then broadcasts `{ type: "leaderboard", matchId }`.
-   - **AI commentary (`backend/src/matches/commentary.ts`):** Looks up cached commentary by `buildDeliveryKey(ball)` in `public.ball_commentary`; on cache miss within `COMMENTARY_DAILY_CAP` and pacing cooldown, calls Groq/Gemini once and emits `{ type: "commentary", deliverySeq, over, text, source }` (template fallback on cap/429/timeout).
+   - **AI commentary (`backend/src/matches/commentary.ts`):** Looks up cached commentary by `buildDeliveryKey(ball)` in `public.ball_commentary`; on cache miss within `COMMENTARY_DAILY_CAP` and pacing cooldown, calls Gemini once and emits `{ type: "commentary", deliverySeq, over, text, source }` (template fallback on cap/429/timeout).
    - **Innings summary (`backend/src/matches/inningsSummary.ts`):** At end of cycle, computes 3 verified facts, reuses cached highlights per script hash if already generated, or emits `{ type: "summary", summary }`.
    - **Rolling history pruning (`backend/src/matches/retention.ts`):** At ball 1 of `cycle > DEMO_RETENTION_CYCLES` (`4`), `pruneDemoHistoryCycles` deletes cycles older than `currentCycle - 3`, clamping safely to keep any cycle with unsettled predictions and pruning `wsHub` replay cache.
 6. **Frontend reception & UI update (`frontend/src/useLiveMatch.ts` → `App.tsx` / `LivePanel.tsx`):**
@@ -111,7 +111,7 @@ Every table enables **Row Level Security (RLS)**, revokes all SQL privileges fro
 
 - **Rolling Demo History (`DEMO_RETENTION_CYCLES=4`):** Retains the current cycle + 3 prior completed cycles (`~78–104` balls, plus any older cycle still holding unsettled predictions) rather than storing unbounded historical deliveries. Keeps `?since=0` catch-up fast (`< 1.5s` after open across 50 clients) while preserving settled prediction scores in `public.predictions`, cached commentary in `ball_commentary`, and current-cycle stats for Ask.
 - **Simulator vs Real Ball-by-Ball Data:** CricketData.org's free tier provides aggregate fixture scores and match status (no per-delivery `match_bbb` feed), so real fixtures display scoreboards/status stamped `"Real data, updated at <time>"` (and `"QUOTA EXHAUSTED · STALE DATA"` if daily hits reach `< 100`), while live ball animations, predictions, commentary, and Ask run continuously on the grounded `demo` match simulator.
-- **Render & Provider Free-Tier Limits:** Render's free web service sleeps after ~15 minutes of inactivity (causing cold-start delay on first request until startup recovery resumes from Postgres `seq`). Groq/Gemini free-tier caps are protected via daily caps, cooldowns, caching, and template fallbacks.
+- **Render & Provider Free-Tier Limits:** Render's free web service sleeps after ~15 minutes of inactivity (causing cold-start delay on first request until startup recovery resumes from Postgres `seq`). Gemini free-tier caps are protected via daily caps, cooldowns, caching, and template fallbacks.
 - **In-Memory Rate Limiters:** Auth, Chat, and Ask limiters run inside bounded per-process `Map` instances (no external state latency or extra hop, at the cost of per-instance scope without Redis).
 - **Single-Process WebSocket Fan-Out by Default:** When `REDIS_URL` is unset, WS broadcasts and singleflight replay cache run in one Node process cleanly; setting `REDIS_URL` activates Redis Pub/Sub (`pubsub.ts`) and Redis producer locking (`producerLock.ts`).
 

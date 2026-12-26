@@ -41,7 +41,7 @@ Browser (React 19 + Vite SPA on Vercel)
    ├── HTTPS REST (/api/*, Origin CORS allowlist) ──▶ Express + TypeScript (Render)
    └── WSS /ws?matchId=demo&since=<seq> ────────────▶ ws Hub (singleflight replay cache)
                                                          ├── Supabase Auth & Postgres (RLS)
-                                                         ├── Groq / Gemini AI (server-only keys)
+                                                         ├── Google Gemini AI (server-only key)
                                                          ├── CricketData.org (cached snapshot feed)
                                                          └── Optional Redis Pub/Sub + lock
 ```
@@ -114,7 +114,7 @@ Copy [`backend/.env.example`](backend/.env.example) to `backend/.env` (never com
 - `SIMULATOR_ENABLED` (`true` or `false`)
 - `DEMO_RETENTION_CYCLES` (default `4`; keeps the current cycle and any cycle with unsettled predictions)
 - `ADMIN_EMAILS` (optional comma-separated verified emails auto-promoted on first signup; list only addresses you own and create the admin account first)
-- `GROQ_API_KEY`, `GEMINI_API_KEY`, `GROQ_MODEL`, `GEMINI_MODEL`, `COMMENTARY_DAILY_CAP`, `SUMMARY_DAILY_CAP`
+- `GEMINI_API_KEY`, `GEMINI_MODEL`, `COMMENTARY_DAILY_CAP`, `SUMMARY_DAILY_CAP` (optional `GROQ_API_KEY`/`GROQ_MODEL` also supported in code, unused here)
 - `CRICKET_API_KEY`, `CRICKET_API_KEY_FALLBACK`, `CRICKET_CACHE_TTL_MS`, `CRICKET_DAILY_CAP` (`< 100`)
 - `REDIS_URL` (optional, for cross-instance WebSocket scaling)
 
@@ -208,7 +208,7 @@ node scripts/ws-since-modes-live.mjs https://krikbuzzlive-bntu.onrender.com --fr
 - **In-memory per-instance rate limiters:** Auth, Chat (`5 req / 10s`), and Ask (`6 req / 10s`) rate limiters run in bounded in-memory Maps with periodic cleanup of expired entries inside each server instance rather than sharing state across multiple instances.
 - **Single-process WebSocket fan-out (default):** Without optional `REDIS_URL` configured, WebSocket hub fan-out and replay caching run inside one Node process.
 - **Rolling demo history & `since=0` trade-off:** The demo simulator retains a rolling window (`DEMO_RETENTION_CYCLES=4`, `~78–104` balls) plus any cycle with unsettled predictions (settled points in `public.predictions`, cached commentary, and current-cycle Ask stats remain intact). Because `?since=0` strictly delivers history before live balls, initial joins without backlog omit `since` (`p50 175–666ms` after open).
-- **Render free-tier sleep & external API quotas:** Render free tier sleeps after ~15 minutes of inactivity (causing cold-start latency on first wake-up); CricketData.org free tier provides aggregate match scores capped below `100` calls/day; Groq/Gemini AI features fall back to grounded templates if quotas are exhausted.
+- **Render free-tier sleep & external API quotas:** Render free tier sleeps after ~15 minutes of inactivity (causing cold-start latency on first wake-up); CricketData.org free tier provides aggregate match scores capped below `100` calls/day; Gemini AI features fall back to grounded templates if quotas are exhausted.
 
 ## AI Usage Log
 
@@ -220,7 +220,7 @@ node scripts/ws-since-modes-live.mjs https://krikbuzzlive-bntu.onrender.com --fr
 
 **What I checked, tested, and changed myself:**
 - Created and configured the Supabase project, ran `backend/supabase/schema.sql`, verified RLS lockout and admin promotion in SQL, and set up Google Cloud OAuth credentials & redirect URIs.
-- Provisioned and configured Render + Vercel deployments, managed all API keys (`SUPABASE_*`, `GROQ_API_KEY`, `GEMINI_API_KEY`, `CRICKET_API_KEY`) strictly in environment settings without committing `.env`, and set up demo judge accounts (`ADMIN_EMAILS`).
+- Provisioned and configured Render + Vercel deployments, managed all API keys (`SUPABASE_*`, `GEMINI_API_KEY`, `CRICKET_API_KEY`) strictly in environment settings without committing `.env`, and set up demo judge accounts (`ADMIN_EMAILS`).
 - Tested the live deployed app across mobile and desktop, caught and requested fixes for real cricket API delays, Google OAuth PKCE errors, admin/fan UI badge mismatches, Render proxy IP rate-limiting, ball animation details, and test timing stability, and reviewed all verified test results before submission.
 
 ## License
