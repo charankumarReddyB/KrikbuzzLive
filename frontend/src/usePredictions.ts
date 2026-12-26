@@ -67,6 +67,9 @@ export function usePredictions(
 
   useEffect(() => {
     mountedRef.current = true
+    setMyPredictions([])
+    setSubmitError('')
+    setError('')
     fetchLatest(false)
     return () => {
       mountedRef.current = false

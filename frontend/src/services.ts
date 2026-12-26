@@ -5,6 +5,7 @@ const match = (id: string) => `/api/matches/${encodeURIComponent(id)}`
 
 export type UserRole = 'fan' | 'admin'
 export type AuthUser = { id: string; email: string; name: string; role: UserRole }
+export type StoredIdentity = { id: string; email: string; name: string }
 export type AuthResponse = { token: string; user: AuthUser }
 export type GoogleStartResponse = { url: string; pkceToken: string }
 export type HealthResponse = { status: string }
@@ -289,6 +290,18 @@ export const api = {
   simulate: (id: string, action: 'start' | 'stop', token: string) => {
     if (!token) throw new Error('An authenticated session is required.')
     return request<SimulateResponse>(`${match(id)}/simulate`, { action }, token)
+  },
+  verifyRole: async (token: string, signal?: AbortSignal): Promise<'admin' | 'fan' | 'invalid'> => {
+    const response = await fetch(`${base}${match('eng-sa')}/simulate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({}),
+      signal,
+    })
+    if (response.status === 200) return 'admin'
+    if (response.status === 403) return 'fan'
+    if (response.status === 401) return 'invalid'
+    throw new ApiError(response.status, `Role check failed (${response.status}).`)
   },
   connect: (matchId: string, since = 0) => new WebSocket(buildWebSocketUrl(matchId, since)),
 }

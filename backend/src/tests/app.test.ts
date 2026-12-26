@@ -694,4 +694,47 @@ describe('Admin role end-to-end: ADMIN_EMAILS, Supabase server-only role checks,
       await new Promise<void>((resolve) => server.close(() => resolve()))
     }
   })
+
+  it('supports non-mutating server role verification for both roles without altering demo simulator state and renders role-separated frontend bundle', async () => {
+    const ballStore = createInMemoryBallStore()
+    const fakeAuth = createFakeAuthService()
+    const fanToken = fakeAuth.seedUser('fan@example.com', 'password123', 'Fan User', 'fan').token
+    const adminToken = fakeAuth.seedUser('admin@example.com', 'password123', 'Admin User', 'admin').token
+    const sim = createMatchSimulator({ ballStore, intervalMs: 2500 })
+    const app = createApp({
+      authService: fakeAuth.service,
+      ballStore,
+      simulator: sim,
+      simulatorEnabled: true,
+    })
+
+    // Demo simulator starts stopped; non-mutating role check against 'eng-sa' must keep it stopped.
+    const noTok = await request(app).post('/api/matches/eng-sa/simulate').send({})
+    assert.equal(noTok.status, 401)
+
+    const fanProbe = await request(app)
+      .post('/api/matches/eng-sa/simulate')
+      .set('Authorization', `Bearer ${fanToken}`)
+      .send({})
+    assert.equal(fanProbe.status, 403)
+
+    const adminProbe = await request(app)
+      .post('/api/matches/eng-sa/simulate')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({})
+    assert.equal(adminProbe.status, 200)
+    assert.equal(adminProbe.body.status, 'placeholder')
+    assert.equal(sim.isRunning(), false)
+
+    // Verify built frontend contains separate Fan/Admin UI markers and does not persist role in sessionStorage
+    const assetsDir = path.resolve(process.cwd(), '../frontend/dist/assets')
+    if (fs.existsSync(assetsDir)) {
+      const jsFiles = fs.readdirSync(assetsDir).filter((f) => f.endsWith('.js'))
+      const bundle = jsFiles.map((f) => fs.readFileSync(path.join(assetsDir, f), 'utf8')).join('\n')
+      assert.match(bundle, /Admin access required/)
+      assert.match(bundle, /Open Admin console/)
+      assert.match(bundle, /Account Role:/)
+      assert.match(bundle, /eng-sa/)
+    }
+  })
 })

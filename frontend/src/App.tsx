@@ -1,11 +1,11 @@
 import LivePanel from './LivePanel'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { teams, type Team } from './demo'
-import { api, type AuthResponse, type AuthUser, type BallEvent, type ChatMessageItem, type CommentaryUsage, type ExternalFeedMeta, type InningsSummaryItem, type MatchSummary, type PredictionBucket, type PredictionRecord, type ScoreboardSnapshot } from './services'
+import { api, type AuthResponse, type BallEvent, type ExternalFeedMeta, type InningsSummaryItem, type MatchSummary, type ScoreboardSnapshot, type StoredIdentity, type UserRole } from './services'
 import { deriveMatchFeedBadge, useLiveMatch, type UiFeedBadge, type WsStatus } from './useLiveMatch'
 import { usePredictions } from './usePredictions'
 import { useFanChat } from './useFanChat'
-import { Analysis, Ask, Auth, Admin, FanZone, Leaderboard, OAUTH_PKCE_KEY, Prediction, Scorecard, Commentary, type Profile } from './Screens'
+import { Analysis, Ask, Auth, Admin, FanZone, Leaderboard, OAUTH_PKCE_KEY, Prediction, Scorecard, Commentary } from './Screens'
 
 const paths: Record<string, ReactNode> = {
   home: <><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/><path d="M9 21v-7h6v7"/></>,
@@ -101,10 +101,20 @@ type Tab = typeof tabs[number]
 const tabSlug = (tab: Tab) => tab.toLowerCase().replace(' ', '-')
 const go = (path: string) => `#/${path}`
 const matchLink = (id = 'demo', tab: Tab = 'Overview') => go(`match/${id}/${tabSlug(tab)}`)
+function RoleBadge({ role }: { role: UserRole | null }) {
+  if (role === 'admin') {
+    return <span className="inline-flex shrink-0 items-center rounded border border-accent/40 bg-[#1a3326] px-2 py-0.5 text-xs font-bold tracking-wide text-accent uppercase">Admin</span>
+  }
+  if (role === 'fan') {
+    return <span className="inline-flex shrink-0 items-center rounded border border-[#6d4877] bg-[#3f2947] px-2 py-0.5 text-xs font-bold tracking-wide text-[#e7d8ec] uppercase">Fan</span>
+  }
+  return <span className="inline-flex shrink-0 items-center rounded border border-[#6e5624] bg-[#453719] px-2 py-0.5 text-xs font-bold tracking-wide text-[#ffe094] uppercase">Checking role…</span>
+}
 function Avatar({ name }: { name?: string }) {
   return <span className="grid size-8 shrink-0 place-items-center rounded-full border border-[#6d4877] bg-[#3f2947] text-xs font-bold text-accent">{name ? name.trim().split(/\s+/).slice(0, 2).map(n => n[0]).join('').toUpperCase() : <Icon name="user" size={16}/>}</span>
 }
-function NavigationSidebar({ page, collapsed, setCollapsed, profile }: { page: string; collapsed: boolean; setCollapsed: (value: boolean) => void; profile: Profile | null }) {
+function NavigationSidebar({ page, collapsed, setCollapsed, user, role }: { page: string; collapsed: boolean; setCollapsed: (value: boolean) => void; user: StoredIdentity | null; role: UserRole | null }) {
+  const isAdmin = role === 'admin'
   return <aside className={`sticky top-0 hidden h-dvh shrink-0 flex-col border-r border-line bg-[#231627] transition-[width] lg:flex ${collapsed ? 'w-[76px]' : 'w-[224px]'}`}>
     <div className={`flex h-[72px] items-center border-b border-line ${collapsed ? 'justify-center' : 'px-5'}`}><a href={go('home')} aria-label="Krikbuzz Live home" className={collapsed ? 'block w-9 overflow-hidden' : ''}><Logo/></a></div>
     <nav aria-label="Main navigation" className="min-h-0 flex-1 overflow-y-auto px-3 pt-5">
@@ -112,16 +122,23 @@ function NavigationSidebar({ page, collapsed, setCollapsed, profile }: { page: s
         {(i === 0 || i === 4 || i === 8) && <div className={`${collapsed ? 'h-4' : 'px-2 pb-2 text-xs font-bold tracking-[.15em] text-muted uppercase'} ${i > 0 ? 'mt-5 border-t border-line pt-4' : ''}`}>{!collapsed && (i === 0 ? 'Match centre' : i === 4 ? 'Community' : 'Account')}</div>}
         <a href={id === 'match' ? matchLink() : go(id)} aria-label={label} aria-current={page === id ? 'page' : undefined} title={collapsed ? label : undefined} className={`my-0.5 flex min-h-11 items-center gap-3 rounded-lg px-2.5 font-medium ${collapsed ? 'justify-center' : ''} ${page === id ? 'bg-[#3f2947] font-semibold text-accent' : 'text-muted hover:bg-raised hover:text-ink'}`}><Icon name={icon}/>{!collapsed && <span>{label}</span>}{!collapsed && id === 'match' && <span className="ml-auto size-1.5 rounded-full bg-wicket"/>}</a>
       </div>)}
+      {isAdmin && (
+        <a href={go('admin')} aria-label="Admin" aria-current={page === 'admin' ? 'page' : undefined} title={collapsed ? 'Admin' : undefined} className={`my-0.5 flex min-h-11 items-center gap-3 rounded-lg px-2.5 font-medium ${collapsed ? 'justify-center' : ''} ${page === 'admin' ? 'bg-[#3f2947] font-semibold text-accent' : 'text-muted hover:bg-raised hover:text-ink'}`}><Icon name="shield"/>{!collapsed && <span>Admin</span>}</a>
+      )}
     </nav>
     <div className="border-t border-line p-3">
       <button type="button" className={`flex min-h-11 w-full items-center gap-3 rounded-lg px-2 text-muted hover:bg-raised ${collapsed ? 'justify-center' : ''}`} onClick={() => setCollapsed(!collapsed)} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}><Icon name="panel"/>{!collapsed && 'Collapse sidebar'}</button>
-      <a href={go('profile')} aria-label="My profile" className={`mt-1 flex min-h-11 items-center gap-2 rounded-lg px-2 hover:bg-raised ${collapsed ? 'justify-center' : ''}`}><Avatar name={profile?.name}/>{!collapsed && <span className="min-w-0"><span className="block truncate font-semibold">{profile?.name ?? 'Guest viewer'}</span><span className="block text-muted">{profile ? (profile.role === 'admin' ? 'Admin' : 'Fan') : 'Not signed in'}</span></span>}</a>
+      <a href={go('profile')} aria-label="My profile" className={`mt-1 flex min-h-11 items-center gap-2 rounded-lg px-2 hover:bg-raised ${collapsed ? 'justify-center' : ''}`}><Avatar name={user?.name}/>{!collapsed && <span className="min-w-0"><span className="block truncate font-semibold">{user?.name ?? 'Guest viewer'}</span><span className="mt-0.5 block">{user ? <RoleBadge role={role}/> : <span className="text-muted">Not signed in</span>}</span></span>}</a>
     </div>
   </aside>
 }
-function MobileBottomNavigation({ page }: { page: string }) {
-  return <nav aria-label="Mobile navigation" className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-line bg-[#231627] px-1 pt-1 pb-[max(4px,env(safe-area-inset-bottom))] lg:hidden">
-    {[nav[0], nav[1], nav[4], nav[6], nav[8]].map(([id, label, icon], i) => <a key={id} href={id === 'match' ? matchLink() : go(id)} aria-current={page === id ? 'page' : undefined} aria-label={label} className={`flex min-h-14 flex-col items-center justify-center gap-1 rounded-md text-xs font-semibold ${page === id ? 'text-accent' : 'text-muted'}`}><Icon name={icon} size={20}/>{['Home', 'Matches', 'Predict', 'Fan Zone', 'Profile'][i]}</a>)}
+function MobileBottomNavigation({ page, isAdmin }: { page: string; isAdmin: boolean }) {
+  const items = isAdmin
+    ? [nav[0], nav[1], nav[4], nav[6], nav[8], ['admin', 'Admin', 'shield'] as const]
+    : [nav[0], nav[1], nav[4], nav[6], nav[8]]
+  const shortLabels = isAdmin ? ['Home', 'Matches', 'Predict', 'Fan Zone', 'Profile', 'Admin'] : ['Home', 'Matches', 'Predict', 'Fan Zone', 'Profile']
+  return <nav aria-label="Mobile navigation" className={`fixed inset-x-0 bottom-0 z-30 grid ${isAdmin ? 'grid-cols-6' : 'grid-cols-5'} border-t border-line bg-[#231627] px-1 pt-1 pb-[max(4px,env(safe-area-inset-bottom))] lg:hidden`}>
+    {items.map(([id, label, icon], i) => <a key={id} href={id === 'match' ? matchLink() : go(id)} aria-current={page === id ? 'page' : undefined} aria-label={label} className={`flex min-h-14 flex-col items-center justify-center gap-1 rounded-md text-[11px] font-semibold sm:text-xs ${page === id ? 'text-accent' : 'text-muted'}`}><Icon name={icon} size={19}/>{shortLabels[i]}</a>)}
   </nav>
 }
 function NotificationBadge({ unread }: { unread: boolean }) {
@@ -144,7 +161,7 @@ function formatSyncTime(iso: string | null | undefined): string {
   return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 }
 
-function Header({ profile, matches, feedBadge, feedMeta, isOnline }: { profile: Profile | null; matches: MatchSummary[]; feedBadge: UiFeedBadge; feedMeta: ExternalFeedMeta | null; isOnline: boolean }) {
+function Header({ user, role, matches, feedBadge, feedMeta, isOnline }: { user: StoredIdentity | null; role: UserRole | null; matches: MatchSummary[]; feedBadge: UiFeedBadge; feedMeta: ExternalFeedMeta | null; isOnline: boolean }) {
   const [query, setQuery] = useState('')
   const [open, setOpen] = useState<'search' | 'notifications' | null>(null)
   const [unread, setUnread] = useState(true)
@@ -171,8 +188,8 @@ function Header({ profile, matches, feedBadge, feedMeta, isOnline }: { profile: 
       <span className={`hidden items-center gap-2 whitespace-nowrap font-semibold sm:flex ${tone.text}`}><span className={`size-2 rounded-full ${tone.dot}`}/> {tone.label}</span>
       <button type="button" className="grid size-11 place-items-center rounded-lg text-muted hover:bg-raised lg:hidden" aria-label="Search matches" aria-expanded={open === 'search'} onClick={() => setOpen(open === 'search' ? null : 'search')}><Icon name="search"/></button>
       <button type="button" className="grid size-11 place-items-center rounded-lg text-muted hover:bg-raised" aria-label={unread ? 'Notifications, unread' : 'Notifications'} aria-expanded={open === 'notifications'} onClick={() => { setOpen(open === 'notifications' ? null : 'notifications'); setUnread(false) }}><NotificationBadge unread={unread}/></button>
-      {!profile && <a href={go('login')} className={`${secondary} max-sm:!hidden`}>Sign in</a>}
-      <a href={go('profile')} aria-label="My profile" className="grid size-11 place-items-center rounded-lg hover:bg-raised"><Avatar name={profile?.name}/></a>
+      {!user && <a href={go('login')} className={`${secondary} max-sm:!hidden`}>Sign in</a>}
+      <a href={go('profile')} aria-label="My profile" className="inline-flex min-h-11 items-center gap-2 rounded-lg px-1.5 hover:bg-raised"><Avatar name={user?.name}/>{user && <span className="flex items-center gap-1.5"><span className="hidden max-w-32 truncate font-semibold sm:inline">{user.name}</span><RoleBadge role={role}/></span>}</a>
     </div>
     {open && <div className={`${panel} absolute top-[calc(100%+6px)] ${open === 'search' ? 'left-3 right-3 lg:left-7 lg:right-auto lg:w-[350px]' : 'right-3 left-auto w-[min(320px,calc(100%-24px))]'} z-30 p-2 shadow-2xl`}>
       {open === 'search' ? <><input className={`${field} mb-1 lg:hidden`} autoFocus value={query} onChange={e => setQuery(e.target.value)} aria-label="Search match or team" placeholder="Search matches, teams…"/>{found.length ? found.map(m => <a key={m.id} className="flex min-h-11 items-center justify-between gap-2 rounded-lg px-2 hover:bg-raised" href={matchLink(m.id)} onClick={() => { setOpen(null); setQuery('') }}><span className="min-w-0 truncate">{resolveTeam(m.a, m.teamAName)[0]} vs {resolveTeam(m.b, m.teamBName)[0]}</span><span className="shrink-0 text-muted">{m.type}</span></a>) : <p className="p-3 text-muted">No matches found.</p>}</> : <div className="p-2"><div className="flex items-center justify-between"><h2 className="font-bold">Notifications</h2><button type="button" className="grid size-11 place-items-center rounded hover:bg-raised" aria-label="Close notifications" onClick={() => setOpen(null)}><Icon name="close"/></button></div>{!isOnline && <p className="px-1 py-2 text-xs font-semibold text-[#ffe094]">Offline — reconnect for real-time updates.</p>}{feedMeta?.quotaExhausted && <p className="px-1 py-2 text-xs font-semibold text-[#ff9099]">External Cricket API quota exhausted; snapshot preserved.</p>}{liveMatches.length ? liveMatches.slice(0, 3).map((m) => <a key={m.id} href={matchLink(m.id)} onClick={() => setOpen(null)} className="flex min-h-11 items-center justify-between gap-2 rounded-lg px-1 text-muted hover:text-accent"><span className="min-w-0 truncate">{resolveTeam(m.a, m.teamAName)[0]} vs {resolveTeam(m.b, m.teamBName)[0]} · {feedBadge}</span><Icon name="right" size={16}/></a>) : <p className="p-2 text-muted">No active live match alerts right now.</p>}</div>}
@@ -319,24 +336,30 @@ function Summary({ scoreboard, inningsSummary, loading, error, isOnline, wsStatu
   </div>
 }
 
-type AuthSession = { profile: Profile; token: string }
+type AuthSession = { identity: StoredIdentity; token: string }
 const SESSION_KEY = 'krikbuzz-auth-session'
 const oauthExchanges = new Map<string, Promise<AuthResponse>>()
 
+// Intentionally never read or store `role` in sessionStorage so client storage edits
+// cannot spoof admin UI; roles always come from the server on login and page refresh.
 function readStoredSession(): AuthSession | null {
   try {
     const raw = sessionStorage.getItem(SESSION_KEY)
     if (!raw) return null
-    const parsed = JSON.parse(raw) as Partial<AuthSession>
+    const parsed = JSON.parse(raw) as { token?: unknown; identity?: Partial<StoredIdentity>; profile?: Partial<StoredIdentity> }
+    const identity = parsed?.identity ?? parsed?.profile
     if (
       typeof parsed?.token === 'string' &&
-      parsed.profile &&
-      typeof parsed.profile.id === 'string' &&
-      typeof parsed.profile.email === 'string' &&
-      typeof parsed.profile.name === 'string' &&
-      (parsed.profile.role === 'fan' || parsed.profile.role === 'admin')
+      parsed.token.trim().length > 0 &&
+      identity &&
+      typeof identity.id === 'string' &&
+      typeof identity.email === 'string' &&
+      typeof identity.name === 'string'
     ) {
-      return { token: parsed.token, profile: parsed.profile }
+      return {
+        token: parsed.token,
+        identity: { id: identity.id, email: identity.email, name: identity.name },
+      }
     }
     return null
   } catch {
@@ -349,9 +372,10 @@ export default function App() {
   const [collapsed, setCollapsed] = useState(false)
   const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true))
   const [session, setSession] = useState<AuthSession | null>(readStoredSession)
+  const [verifiedRole, setVerifiedRole] = useState<UserRole | null>(null)
   const [oauthBusy, setOauthBusy] = useState(false)
   const [oauthError, setOauthError] = useState('')
-  const profile = session?.profile ?? null
+  const identity = session?.identity ?? null
   useEffect(() => {
     const updateOnline = () => setIsOnline(navigator.onLine)
     window.addEventListener('online', updateOnline)
@@ -361,14 +385,47 @@ export default function App() {
       window.removeEventListener('offline', updateOnline)
     }
   }, [])
-  function updateSession(next: AuthSession | null, remember = false) {
+  function updateSession(next: AuthSession | null, nextRole: UserRole | null, remember = false) {
     try {
       sessionStorage.removeItem('krikbuzz-demo-session')
-      if (next && remember) sessionStorage.setItem(SESSION_KEY, JSON.stringify(next))
-      else sessionStorage.removeItem(SESSION_KEY)
+      if (next && remember) {
+        sessionStorage.setItem(SESSION_KEY, JSON.stringify({ token: next.token, identity: next.identity }))
+      } else {
+        sessionStorage.removeItem(SESSION_KEY)
+      }
+      if (!next) {
+        sessionStorage.removeItem(OAUTH_PKCE_KEY)
+      }
     } catch { /* In-memory session still works when storage is unavailable. */ }
     setSession(next)
+    setVerifiedRole(next ? nextRole : null)
   }
+  useEffect(() => {
+    if (!session) {
+      setVerifiedRole(null)
+      return
+    }
+    if (verifiedRole !== null || !isOnline) return
+    const controller = new AbortController()
+    let cancelled = false
+    api
+      .verifyRole(session.token, controller.signal)
+      .then((status) => {
+        if (cancelled || controller.signal.aborted) return
+        if (status === 'invalid') {
+          updateSession(null, null)
+          return
+        }
+        setVerifiedRole(status)
+      })
+      .catch(() => {
+        /* Fail closed: never grant admin if server verification fails. */
+      })
+    return () => {
+      cancelled = true
+      controller.abort()
+    }
+  }, [session, verifiedRole, isOnline])
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
     const oauthErr = params.get('error_description') || params.get('error')
@@ -414,7 +471,11 @@ export default function App() {
     pending
       .then((res) => {
         if (cancelled) return
-        updateSession({ profile: res.user, token: res.token }, remember)
+        updateSession(
+          { identity: { id: res.user.id, email: res.user.email, name: res.user.name }, token: res.token },
+          res.user.role,
+          remember,
+        )
         window.location.hash = go('profile')
       })
       .catch((err) => {
@@ -458,11 +519,12 @@ export default function App() {
     : 'Snapshot feed (no ball-by-ball on this tier)'
   const externalQuotaOut = Boolean(live.feedMeta?.quotaExhausted)
   const externalStale = Boolean(live.feedMeta?.quotaExhausted || live.feedMeta?.stale || live.feedMeta?.rateLimited)
+  const accountKey = `${identity?.id ?? 'anon'}:${verifiedRole ?? 'none'}`
   return <div className="mx-auto flex min-h-dvh max-w-[1920px]">
     <a href="#main-content" onClick={e => { e.preventDefault(); content.current?.focus() }} className="fixed left-2 top-2 z-50 -translate-y-20 rounded bg-accent p-3 text-[#0d2b22] focus:translate-y-0">Skip to content</a>
-    <NavigationSidebar page={page} collapsed={collapsed} setCollapsed={setCollapsed} profile={profile}/>
+    <NavigationSidebar page={page} collapsed={collapsed} setCollapsed={setCollapsed} user={identity} role={verifiedRole}/>
     <div className="min-w-0 flex-1">
-      <Header key={route} profile={profile} matches={live.matches} feedBadge={feedBadge} feedMeta={live.feedMeta} isOnline={isOnline}/>
+      <Header key={`${route}:${accountKey}`} user={identity} role={verifiedRole} matches={live.matches} feedBadge={feedBadge} feedMeta={live.feedMeta} isOnline={isOnline}/>
       <ConnectionBanner online={isOnline} wsStatus={live.wsStatus} feedMeta={live.feedMeta} onReconnect={live.reconnect}/>
       <main tabIndex={-1} id="main-content" ref={content} className="mx-auto max-w-[1540px] px-3 pb-24 pt-3 focus:outline-none sm:px-5 lg:px-7 lg:pb-10 lg:pt-4">
         {(page === 'match' || page === 'home') && live.matches.length > 0 && <MatchStrip matches={live.matches} selected={page === 'match' ? current?.id : undefined} feedMeta={live.feedMeta}/>}
@@ -488,23 +550,23 @@ export default function App() {
               <LiveScoreboard m={current} scoreboard={demo ? live.scoreboard : null} feedMeta={live.feedMeta}/>
               {demo && <LivePanel cycleBalls={live.cycleBalls} scoreboard={live.scoreboard} animatedBall={live.latestAnimatedBall} loading={live.loading} error={live.error} onAnimationDone={live.clearAnimation}/>}
               <nav aria-label="Match centre sections" className="flex min-w-0 overflow-x-auto rounded-xl border border-line bg-panel [scrollbar-width:thin] [scrollbar-color:var(--color-line)_transparent]">{tabs.map(tab => <a key={tab} href={matchLink(current.id, tab)} aria-current={tab === activeTab ? 'page' : undefined} className={`flex min-h-12 flex-1 shrink-0 items-center justify-center whitespace-nowrap border-b-2 px-3.5 font-semibold transition hover:bg-raised hover:text-ink ${tab === activeTab ? 'border-accent bg-[#261b23] text-accent' : 'border-transparent text-muted'}`}>{tab}</a>)}</nav>
-              {demo ? activeTab === 'Summary' ? <Summary scoreboard={live.scoreboard} inningsSummary={live.inningsSummary} loading={live.loading} error={live.error} isOnline={isOnline} wsStatus={live.wsStatus} onRetry={live.manualRefresh}/> : activeTab === 'Overview' ? <><PlayerStats scoreboard={live.scoreboard} loading={live.loading} error={live.error} onRetry={live.manualRefresh}/><RecentBalls cycleBalls={live.cycleBalls}/>{live.inningsSummary && <Summary scoreboard={live.scoreboard} inningsSummary={live.inningsSummary} loading={live.loading} error={live.error} isOnline={isOnline} wsStatus={live.wsStatus} onRetry={live.manualRefresh}/>}</> : activeTab === 'Scorecard' ? <Scorecard scoreboard={live.scoreboard} loading={live.loading} error={live.error} isOnline={isOnline} wsStatus={live.wsStatus} onRetry={live.manualRefresh}/> : activeTab === 'Commentary' ? <Commentary balls={live.balls} cycleBalls={live.cycleBalls} wsStatus={live.wsStatus} loading={live.loading} error={live.error} isOnline={isOnline} onReconnect={live.reconnect}/> : activeTab === 'Analysis' ? <Analysis scoreboard={live.scoreboard} loading={live.loading} error={live.error} isOnline={isOnline} wsStatus={live.wsStatus} onRetry={live.manualRefresh}/> : activeTab === 'Predictions' ? <Prediction state={predictions} cycleBalls={live.cycleBalls} currentCycle={currentCycle} isAuthenticated={!!session} isOnline={isOnline} wsStatus={live.wsStatus}/> : <FanZone state={fanChat} isAuthenticated={!!session} isOnline={isOnline} wsStatus={live.wsStatus}/> : (activeTab === 'Overview' || activeTab === 'Summary' || activeTab === 'Scorecard') ? <section className={`${panel} p-4`}><div className="flex flex-wrap items-center justify-between gap-2"><h2 className="font-bold">Scorecard &amp; match breakdown</h2><span className="text-xs text-muted">{current.source === 'live-api' ? `Real data, updated at ${formatSyncTime(current.lastUpdatedAt ?? live.feedMeta?.lastUpdatedAt)} · CricketData.org` : 'Static fixture summary'}</span></div>{current.inningsScores && current.inningsScores.length > 0 ? <dl className="mt-3 divide-y divide-line">{current.inningsScores.map((inn) => <div key={inn.inning} className="flex justify-between gap-4 py-3"><dt className="text-muted">{inn.inning}</dt><dd className="font-semibold tabular-nums">{inn.runs}/{inn.wickets} ({inn.overs} ov)</dd></div>)}</dl> : <p className="mt-3 text-muted">Status: <strong className="text-ink">{current.status}</strong></p>}<p className="mt-3 text-xs text-muted">Ball-by-ball deliveries, AI commentary, and live animations are not available on this CricketData.org API plan and are never invented. Full simulation is active on the <a href={matchLink()} className="font-semibold text-accent underline">featured demo match</a>.</p></section> : <Empty title={`${activeTab} unavailable for CricketData.org fixtures`}>This real fixture provides teams, score, overs, status, and scorecard only (no invented balls or AI calls). <a href={matchLink()} className="font-semibold text-accent underline">Open the featured demo match</a>.</Empty>}
+              {demo ? activeTab === 'Summary' ? <Summary scoreboard={live.scoreboard} inningsSummary={live.inningsSummary} loading={live.loading} error={live.error} isOnline={isOnline} wsStatus={live.wsStatus} onRetry={live.manualRefresh}/> : activeTab === 'Overview' ? <><PlayerStats scoreboard={live.scoreboard} loading={live.loading} error={live.error} onRetry={live.manualRefresh}/><RecentBalls cycleBalls={live.cycleBalls}/>{live.inningsSummary && <Summary scoreboard={live.scoreboard} inningsSummary={live.inningsSummary} loading={live.loading} error={live.error} isOnline={isOnline} wsStatus={live.wsStatus} onRetry={live.manualRefresh}/>}</> : activeTab === 'Scorecard' ? <Scorecard scoreboard={live.scoreboard} loading={live.loading} error={live.error} isOnline={isOnline} wsStatus={live.wsStatus} onRetry={live.manualRefresh}/> : activeTab === 'Commentary' ? <Commentary balls={live.balls} cycleBalls={live.cycleBalls} wsStatus={live.wsStatus} loading={live.loading} error={live.error} isOnline={isOnline} onReconnect={live.reconnect}/> : activeTab === 'Analysis' ? <Analysis scoreboard={live.scoreboard} loading={live.loading} error={live.error} isOnline={isOnline} wsStatus={live.wsStatus} onRetry={live.manualRefresh}/> : activeTab === 'Predictions' ? <Prediction key={`match-pred-${accountKey}`} state={predictions} cycleBalls={live.cycleBalls} currentCycle={currentCycle} isAuthenticated={!!session} isOnline={isOnline} wsStatus={live.wsStatus}/> : <FanZone key={`match-fan-${accountKey}`} state={fanChat} isAuthenticated={!!session} isOnline={isOnline} wsStatus={live.wsStatus}/> : (activeTab === 'Overview' || activeTab === 'Summary' || activeTab === 'Scorecard') ? <section className={`${panel} p-4`}><div className="flex flex-wrap items-center justify-between gap-2"><h2 className="font-bold">Scorecard &amp; match breakdown</h2><span className="text-xs text-muted">{current.source === 'live-api' ? `Real data, updated at ${formatSyncTime(current.lastUpdatedAt ?? live.feedMeta?.lastUpdatedAt)} · CricketData.org` : 'Static fixture summary'}</span></div>{current.inningsScores && current.inningsScores.length > 0 ? <dl className="mt-3 divide-y divide-line">{current.inningsScores.map((inn) => <div key={inn.inning} className="flex justify-between gap-4 py-3"><dt className="text-muted">{inn.inning}</dt><dd className="font-semibold tabular-nums">{inn.runs}/{inn.wickets} ({inn.overs} ov)</dd></div>)}</dl> : <p className="mt-3 text-muted">Status: <strong className="text-ink">{current.status}</strong></p>}<p className="mt-3 text-xs text-muted">Ball-by-ball deliveries, AI commentary, and live animations are not available on this CricketData.org API plan and are never invented. Full simulation is active on the <a href={matchLink()} className="font-semibold text-accent underline">featured demo match</a>.</p></section> : <Empty title={`${activeTab} unavailable for CricketData.org fixtures`}>This real fixture provides teams, score, overs, status, and scorecard only (no invented balls or AI calls). <a href={matchLink()} className="font-semibold text-accent underline">Open the featured demo match</a>.</Empty>}
             </div>
             {demo && <InsightRail scoreboard={live.scoreboard}/>}
           </div>
         </> : <Empty title="Match not found"><a href={go('home')} className="text-accent underline">Browse matches</a>.</Empty>)}
         {['home', 'upcoming', 'results'].includes(page) && <Home page={page} matches={live.matches} loading={live.loading} error={live.error} feedMeta={live.feedMeta} isOnline={isOnline} wsStatus={live.wsStatus} onRetry={live.manualRefresh}/>}
-        {page === 'predict' && <><PageTitle title="Predictions" eyebrow="Community" description="Predict the next over and earn points automatically when it finishes."/><Prediction state={predictions} cycleBalls={live.cycleBalls} currentCycle={currentCycle} isAuthenticated={!!session} isOnline={isOnline} wsStatus={live.wsStatus}/></>}
-        {page === 'leaderboard' && <><PageTitle title="Leaderboard" eyebrow="Community" description="Live rankings updated as each over settles."/><Leaderboard state={predictions} isOnline={isOnline} wsStatus={live.wsStatus}/></>}
-        {page === 'fans' && <><PageTitle title="Fan Zone" eyebrow="Community" description="Live match discussion · India vs Australia"/><FanZone state={fanChat} isAuthenticated={!!session} isOnline={isOnline} wsStatus={live.wsStatus}/></>}
-        {page === 'ask' && <><PageTitle title="Ask the Match" eyebrow="Krikbuzz intelligence" description="Ask about the current live match cycle."/><Ask token={session?.token ?? null} isOnline={isOnline} wsStatus={live.wsStatus}/></>}
-        {(page === 'login' || page === 'signup') && <Auth key={page} mode={page} isOnline={isOnline} oauthBusy={oauthBusy} oauthError={oauthError} onClearOAuthError={() => setOauthError('')} onLogin={(p, token, remember) => { updateSession({ profile: p, token }, remember); window.location.hash = go('profile') }}/>}
-        {page === 'profile' && <><PageTitle title="My Profile" eyebrow="Account" description={profile ? 'Your signed-in Krikbuzz Live account.' : 'Sign in or create an account.'}/><div className={`${panel} max-w-xl p-5`}><div className="flex items-center gap-3"><Avatar name={profile?.name}/><div><h2 className="text-lg font-bold">{profile?.name ?? 'Guest viewer'}</h2><p className="break-words text-muted">{profile ? `${profile.role === 'admin' ? 'Admin' : 'Fan'} · ${profile.email}` : 'Not signed in'}</p></div></div>{!isOnline && <p role="status" className="mt-3 rounded-lg border border-[#6e5624] bg-[#453719] px-3 py-2 text-sm font-semibold text-[#ffe094]">You are offline. Account actions require a connection.</p>}<p className="my-4 text-muted">{profile ? 'Your role is verified on the server from your profile record.' : 'Create a fan account or sign in to authenticate with the backend.'}</p><div className="flex flex-wrap gap-2">{profile ? <button type="button" className={secondary} onClick={() => updateSession(null)}><Icon name="logout"/> Sign out</button> : <><a className={primary} href={go('login')}>Sign in</a><a className={secondary} href={go('signup')}>Sign up</a></>}<a className={secondary} href={go('admin')}>Admin console</a></div></div></>}
-        {page === 'admin' && <Admin matches={live.matches} balls={live.balls} commentaryUsage={live.commentaryUsage} token={session?.token ?? null} role={profile?.role ?? null} loading={live.loading} error={live.error} isOnline={isOnline} wsStatus={live.wsStatus} onRetry={live.manualRefresh} onRefresh={live.manualRefresh}/>}
+        {page === 'predict' && <><PageTitle title="Predictions" eyebrow="Community" description="Predict the next over and earn points automatically when it finishes."/><Prediction key={`pred-${accountKey}`} state={predictions} cycleBalls={live.cycleBalls} currentCycle={currentCycle} isAuthenticated={!!session} isOnline={isOnline} wsStatus={live.wsStatus}/></>}
+        {page === 'leaderboard' && <><PageTitle title="Leaderboard" eyebrow="Community" description="Live rankings updated as each over settles."/><Leaderboard key={`lb-${accountKey}`} state={predictions} isOnline={isOnline} wsStatus={live.wsStatus}/></>}
+        {page === 'fans' && <><PageTitle title="Fan Zone" eyebrow="Community" description="Live match discussion · India vs Australia"/><FanZone key={`fan-${accountKey}`} state={fanChat} isAuthenticated={!!session} isOnline={isOnline} wsStatus={live.wsStatus}/></>}
+        {page === 'ask' && <><PageTitle title="Ask the Match" eyebrow="Krikbuzz intelligence" description="Ask about the current live match cycle."/><Ask key={`ask-${accountKey}`} token={session?.token ?? null} isOnline={isOnline} wsStatus={live.wsStatus}/></>}
+        {(page === 'login' || page === 'signup') && <Auth key={page} mode={page} isOnline={isOnline} oauthBusy={oauthBusy} oauthError={oauthError} onClearOAuthError={() => setOauthError('')} onLogin={(p, token, remember) => { updateSession({ identity: { id: p.id, email: p.email, name: p.name }, token }, p.role, remember); window.location.hash = go('profile') }}/>}
+        {page === 'profile' && <><PageTitle title="My Profile" eyebrow="Account" description={identity ? 'Your signed-in Krikbuzz Live account.' : 'Sign in or create an account.'}/><div key={`profile-${accountKey}`} className={`${panel} max-w-xl p-5`}><div className="flex flex-wrap items-center gap-3"><Avatar name={identity?.name}/><div><div className="flex flex-wrap items-center gap-2"><h2 className="text-lg font-bold">{identity?.name ?? 'Guest viewer'}</h2>{identity && <RoleBadge role={verifiedRole}/>}</div><p className="break-words text-muted">{identity ? identity.email : 'Not signed in'}</p></div></div>{identity && <div className="mt-4 rounded-lg border border-line bg-raised px-3 py-2.5"><span className="text-xs font-bold tracking-wider text-muted uppercase">Account Role: </span><strong className={verifiedRole === 'admin' ? 'text-accent' : 'text-ink'}>{verifiedRole === 'admin' ? 'Admin' : verifiedRole === 'fan' ? 'Fan' : 'Verifying on server…'}</strong></div>}{!isOnline && <p role="status" className="mt-3 rounded-lg border border-[#6e5624] bg-[#453719] px-3 py-2 text-sm font-semibold text-[#ffe094]">You are offline. Account actions require a connection.</p>}<p className="my-4 text-muted">{identity ? 'Your role is verified on the server from your profile record on login and page refresh.' : 'Create a fan account or sign in to authenticate with the backend.'}</p><div className="flex flex-wrap gap-2">{identity ? <button type="button" className={secondary} onClick={() => updateSession(null, null)}><Icon name="logout"/> Sign out</button> : <><a className={primary} href={go('login')}>Sign in</a><a className={secondary} href={go('signup')}>Sign up</a></>}{verifiedRole === 'admin' && <a className={primary} href={go('admin')}><Icon name="shield" size={16}/> Open Admin console</a>}</div></div></>}
+        {page === 'admin' && <Admin key={`admin-${accountKey}`} matches={live.matches} balls={live.balls} commentaryUsage={live.commentaryUsage} token={session?.token ?? null} role={verifiedRole} loading={live.loading} error={live.error} isOnline={isOnline} wsStatus={live.wsStatus} onRetry={live.manualRefresh} onRefresh={live.manualRefresh}/>}
         {!['match', 'home', 'upcoming', 'results', 'predict', 'leaderboard', 'fans', 'ask', 'login', 'signup', 'profile', 'admin'].includes(page) && <Empty title="Page not found"><a href={go('home')} className="text-accent underline">Return home</a>.</Empty>}
       </main>
     </div>
-    <MobileBottomNavigation page={page}/>
+    <MobileBottomNavigation page={page} isAdmin={verifiedRole === 'admin'}/>
   </div>
 }
 

@@ -70,6 +70,10 @@ export function useFanChat(
   }, [loadHistory])
 
   useEffect(() => {
+    setFeedback({ kind: 'idle' })
+  }, [token, matchId])
+
+  useEffect(() => {
     if (!incomingChat || incomingChat.matchId !== matchId) return
     setMessages((prev) => appendUniqueMessage(prev, incomingChat))
   }, [incomingChat, matchId])
