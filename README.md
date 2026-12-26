@@ -1,178 +1,197 @@
 # Krikbuzz Live
 
-A real-time cricket match centre with live scores, predictions, fan chat and AI features. Built solo for India AI Open, Round 2 (Full Stack Developer, Build).
+A real-time cricket match centre with live ball-by-ball scores, next-over predictions, moderated fan chat, AI delivery commentary, innings summaries, and grounded match Q&A. Built for India AI Open, Round 2 (Full Stack Developer, Build).
 
 **Live App (Vercel):** https://krikbuzzlivebc.vercel.app  
 **Live API & WebSocket (Render):** https://krikbuzzlive-bntu.onrender.com (`/api/health`)  
 **Repository:** https://github.com/charankumarReddyB/KrikbuzzLive
 
-## Status
+## Implemented Features
 
-| Feature | State |
-|---|---|
-| Signup, login, Google OAuth, fan and admin roles | Built & verified |
-| Looping demo simulator, scoreboard, WebSocket replay | Built & verified |
-| Over predictions and leaderboard | Built & verified |
-| Fan chat, rate limit, AI moderation | Built & verified |
-| AI commentary, "Ask the match" & innings summary | Built & verified |
-| Responsive mobile UI, offline/error states, accessibility | Built & verified |
-| Single-service & split Vercel/Render deployment | Built & verified |
+- **Accounts & Server-Verified Roles:** Email signup/login (`POST /api/auth/signup`, `/login`), Google OAuth PKCE (`POST /api/auth/google/start`, `/exchange`), and server-enforced `'fan'` / `'admin'` roles stored only in Postgres `public.profiles` (protected by RLS with no client writes). `sessionStorage` never persists roles; page refreshes re-verify roles against the backend.
+- **Always-Live Demo Simulator (`demo`):** Emits deliveries every `2.55s` using adaptive timing, persists every ball with an increasing Postgres `seq`, loops indefinitely across 4-over cycles (`IND` chasing `AUS` `44/2`, target `45`), calculates scoreboard/batters/bowlers strictly from stored balls (handling legal balls, wides, no-balls, byes, leg-byes, wickets, and maidens), and retains the latest `20` cycles (`~520` balls) via rolling history pruning.
+- **Gap-Free WebSocket Streaming (`/ws`):** Singleflight replay caching coalesces simultaneous `since=0` reconnects into one Supabase scan, chunked backpressure-aware sends keep live broadcasts under 1s, omitted `since` joins from the latest ball, and `ping`/`pong` keepalive cleans up dead sockets.
+- **Next-Over Predictions & Leaderboard:** Server locks each over before its first ball and enforces 1 pick per fan per cycle/innings/over via a Postgres unique constraint (`0-5`, `6-10`, `11+`). Non-blocking scorer settles completed overs (`10` exact / `3` adjacent / `0` otherwise) idempotently and broadcasts `"leaderboard"` refreshes.
+- **Fan Zone Chat:** Persistent per-match chat (`max 280 chars`) with atomic `5 messages / 10s` per-user rate limit (`429`) and multilingual AI moderation (`422` block for English, Tamil, Hindi, Tanglish abuse & prompt injection) backed by a word-filter fallback on AI timeout/error.
+- **AI Commentary, Ask the Match & Innings Summary:** Delivery commentary runs asynchronously per unique delivery (cached in Postgres `ball_commentary`, capped daily via `COMMENTARY_DAILY_CAP`, template fallback). **Ask the Match** uses AI only for structured `{ questionType, player }` intent while server code computes every stat directly from stored balls and refuses unanswerable or prompt-injected queries. Cycle completion generates 3 stat-verified highlights cached by script hash.
+- **Live Match Summaries (CricketData.org):** Optional external fixtures cached on the server (`<500ms` non-blocking `/api/matches` response even under upstream delays), hard daily quota cap `< 100`, explicit `"Real data, updated at ..."` and stale/quota-exhausted indicators without fabricating balls or touching the demo match.
+- **Admin Console (`#/admin`):** Visible `ADMIN` / `FAN` badges and role-gated navigation (`Admin` link shown only to verified admins; fans see `Admin access required` if visiting `#/admin`). Admins see live simulator state, current cycle, latest `seq`, and Start/Stop controls backed by `POST /api/matches/demo/simulate`.
 
-## Stack
+## Architecture
 
-React, TypeScript and Vite (frontend) · Node, Express and ws (backend) · Supabase (auth and Postgres) · Groq or Gemini (moderation, commentary, Ask, summary) · [CricketData.org](https://cricketdata.org) (optional real international/domestic match summaries) · Optional Redis Pub/Sub · Render & Vercel (hosting)
-
-## How it works
-
-Simulator → save ball in Supabase → broadcast over WebSocket (`/ws`, with ping/pong keepalive) → browser updates (`wss://` on HTTPS).
-
-- **Reconnect:** the client sends its last `seq`. The server sends missed balls in order, then live ones.
-- **Scoreboard:** calculated on the server from stored balls. Wides and no-balls don't count towards overs; byes and leg-byes increment legal balls without batter runs.
-- **Predictions:** the server locks each over before its first ball and allows one pick per fan per over. 10 points for the right bucket, 3 for an adjacent one.
-- **Chat:** 5 messages per 10 seconds. A word filter and, with an API key, AI moderation block abuse with HTTP 422. If the AI fails, the word filter still works.
-- **Commentary, Summary & Ask:** ball commentary runs asynchronously once per delivery (`COMMENTARY_DAILY_CAP`) with template fallback; "Ask the match" calculates stats in code and verifies numbers against stored balls.
-
-## Run locally
-
-1. Copy `backend/.env.example` to `backend/.env` and fill it in.
-2. Run `backend/supabase/schema.sql` in the Supabase SQL Editor.
-3. Install, build and start:
-
-```bash
-npm --prefix frontend install
-npm --prefix backend install
-npm --prefix frontend run build
-npm --prefix backend run build
-npm --prefix backend start
+```text
+Browser (React 19 + Vite SPA on Vercel)
+   ├── HTTPS REST (/api/*, Origin CORS allowlist) ──▶ Express + TypeScript (Render)
+   └── WSS /ws?matchId=demo&since=<seq> ────────────▶ ws Hub (singleflight replay cache)
+                                                         ├── Supabase Auth & Postgres (RLS)
+                                                         ├── Groq / Gemini AI (server-only keys)
+                                                         ├── CricketData.org (cached snapshot feed)
+                                                         └── Optional Redis Pub/Sub + lock
 ```
 
-Open `http://localhost:4000`. Tests: `npm --prefix backend test`
+### How Reconnect Works
 
-## Environment variables
+1. The client tracks the highest received delivery sequence (`lastSeq`) and opens `WS /ws?matchId=demo&since=<lastSeq>`.
+2. On connection, the server registers the socket in `'buffering'` mode **before** querying Supabase so any live ball emitted mid-handshake queues into `client.buffer`.
+3. A singleflight per-match replay cache fetches missed balls (`seq > since`) in 1,000-row pages (shared across concurrent clients) and streams them in non-blocking `100`-ball chunks.
+4. After missed balls finish, `client.buffer` sorts by `seq`, deduplicates anything `<= lastSentSeq`, drains, and flips the socket to `'live'`.
+5. If `since` is omitted, the server skips full-history scans and sends only the current cycle's latest ball before streaming live updates.
 
-All secrets stay on the backend only (`backend/.env` or Render Environment Variables). Never put any secret in a `VITE_` variable.
+### How AI Is Kept Grounded
 
-### Backend env var names
+- **Chat moderation:** Untrusted user text is isolated as data; AI returns a moderation verdict, timed-out/errored requests fall back to an inline word filter so chat never blocks the ball feed.
+- **Ask the Match:** AI extracts **only** `{ questionType, player }`. Unknown types or players are rejected, and **all numbers are computed by backend TypeScript code** from stored `balls` of the current cycle.
+- **Commentary & Innings Summary:** Generated asynchronously once per unique delivery/innings script hash, cached in Postgres/memory, verified against computed stats, and protected by daily caps + plain template fallbacks.
 
-- `PORT` (injected automatically by Render; defaults to `4000` locally)
-- `SUPABASE_URL`
-- `SUPABASE_ANON_KEY`
-- `SUPABASE_SERVICE_ROLE_KEY` (secret, backend only)
-- `FRONTEND_ORIGIN` (comma-separated browser origins for split Vercel + Render mode; leave unset for single-service mode)
-- `SIMULATOR_ENABLED` (`true` or `false`; set `false` locally if Render shares the same DB)
-- `ADMIN_EMAILS` (optional comma-separated emails granted `admin` role on signup, server-side backup to SQL)
-- `GROQ_API_KEY`
-- `GEMINI_API_KEY`
-- `GROQ_MODEL`
-- `GEMINI_MODEL`
-- `COMMENTARY_DAILY_CAP`
-- `SUMMARY_DAILY_CAP` (default `10`, daily UTC cap on AI innings summary calls for novel scripts)
-- `CRICKET_API_KEY`
-- `CRICKET_API_KEY_FALLBACK`
-- `CRICKET_CACHE_TTL_MS`
-- `CRICKET_DAILY_CAP` (default `80`, must stay `< 100` so daily quota is protected)
-- `REDIS_URL`
+## Test Accounts
 
-### Frontend env var names (`frontend/.env.example`, split Vercel mode only)
-
-- `VITE_API_BASE_URL` (backend HTTPS URL; leave unset in single-service mode)
-- `VITE_WS_URL` (backend `wss://.../ws` URL; leave unset in single-service mode)
-
-## Deployment options
-
-### Option A: Single service on Render (Frontend + API + WebSocket)
-
-1. Push the repository to GitHub.
-2. In Render: **New + → Web Service** (or use `render.yaml` Blueprint).
-3. Settings:
-   - **Runtime:** Node
-   - **Build Command:** `npm --prefix frontend install --include=dev && npm --prefix frontend run build && npm --prefix backend install --include=dev && npm --prefix backend run build`
-   - **Start Command:** `npm --prefix backend start`
-   - **Health Check Path:** `/api/health`
-4. Add backend env vars (`SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `SIMULATOR_ENABLED=true`, optional AI/Redis/Cricket keys; leave `FRONTEND_ORIGIN` empty).
-
-### Option B: Split deployment (Vercel Frontend + Render Backend)
-
-1. Deploy the backend on Render with the steps above, and set **`FRONTEND_ORIGIN`** to your Vercel URL(s) (comma-separated, no wildcard `*`).
-2. Deploy the frontend on Vercel:
-   - **Framework Preset:** Vite
-   - **Root Directory:** `frontend` (uses `frontend/vercel.json` for SPA refresh routing)
-   - **Build Command:** `npm run build`
-   - **Output Directory:** `dist`
-   - Add frontend env vars `VITE_API_BASE_URL` (`https://<render-service>.onrender.com`) and `VITE_WS_URL` (`wss://<render-service>.onrender.com/ws`), then redeploy Vercel.
-
-## Test accounts
-
-These are demo accounts for judging only. Roles are stored in Postgres `public.profiles` (locked down with Row Level Security and no client write access) and verified strictly on the server—client-sent roles during signup and requests with missing, expired, or fan tokens are always rejected by the backend.
+Demo accounts for judging only. Roles are verified strictly on the server from Postgres `public.profiles` (locked down with Row Level Security and no client writes); client-supplied roles on signup and tampered tokens/storage are always rejected or ignored.
 
 | Role | Email | Password |
 |---|---|---|
 | Fan | FAN_EMAIL_HERE | FAN_PASSWORD_HERE |
 | Admin | judge.admin@krikbuzzlive.com | KrikbuzzAdmin#2026 |
 
-- **Admin account display name:** `Judge Admin`
+- **Admin display name:** `Judge Admin`
+- **How to test roles:** Sign in with the Fan account—no `Admin` link appears, `#/profile` shows `Account Role: Fan`, opening `#/admin` shows `Admin access required`, and calling `POST /api/matches/demo/simulate` (even via DevTools console) returns **HTTP `403`**. Sign out and sign in with the Admin account—header and sidebar display the `ADMIN` badge, `Admin` nav link appears, and `#/admin` shows simulator status, cycle, latest `seq`, and working Start/Stop buttons (`HTTP 200`).
 
-### What each role can do and how to test it
+## Setup From a Fresh Clone
 
-- **Fan:** Can watch live matches, replay balls, chat in Fan Zone, submit predictions, and use Ask AI. In the **Admin console** (`#/admin`), a fan sees **Admin access required** without admin controls, and calling `POST /api/matches/demo/simulate` (even manually from the browser DevTools console with their Bearer token) returns **HTTP `403`** (`{"error":"Admin access required."}`).
-- **Admin:** Has all fan capabilities plus starting/stopping the live demo simulator from the **Admin console** (`#/admin`), which calls `POST /api/matches/demo/simulate` and returns **HTTP `200`** with the updated `running` state, while `currentCycle` and `latestSeq` keep updating cleanly.
+### Prerequisites
 
-### How admins are created
+- Node.js `>= 20` and `npm`
+- A Supabase project
 
-1. **Supabase SQL (recommended primary method):** Have the user sign up as normal (creating their `'fan'` profile row), then promote them in the Supabase SQL Editor:
-   ```sql
-   update public.profiles
-   set role = 'admin'
-   where id = (
-     select id from auth.users where email = 'ADMIN_EMAIL_HERE'
-   );
-   ```
-2. **`ADMIN_EMAILS` backend env var (backup):** Set a comma-separated list of emails in the backend environment (`ADMIN_EMAILS` on Render or `backend/.env`). When any listed email signs up, the server assigns `role = 'admin'` instead of `'fan'`. Client-supplied `role` fields in `POST /api/auth/signup` are always ignored.
+### 1. Run Database SQL (in Order)
 
-## Live URL verification
+Open your Supabase Dashboard → **SQL Editor → New Query**, paste the full contents of [`backend/supabase/schema.sql`](backend/supabase/schema.sql), and run it once. It executes in dependency order:
 
-Verify every route in `REQUIREMENTS.md` against your deployed URL(s):
+1. `public.profiles` (`id` FK → `auth.users`, `role` check `'fan' | 'admin'`, RLS enabled, zero client policies, privileges revoked from `anon`/`authenticated`).
+2. `public.balls` (`seq` identity primary key, cycle/seq indexes, `extra_type` check including `wide`, `noball`, `bye`, `legbye`, RLS enabled).
+3. `public.predictions` (FK → `profiles`, unique `(match_id, cycle, innings, over, user_id)` constraint, RLS enabled) + `public.get_match_leaderboard(text)` RPC.
+4. `public.chat_messages` (FK → `profiles`, 1..280 char check, RLS enabled).
+5. `public.ball_commentary` (per-delivery cached AI lines, RLS enabled).
+6. `public.innings_summaries` (per-cycle highlights, RLS enabled).
+7. `public.simulator_locks` + `public.acquire_simulator_lock(text, text, integer)` RPC.
+
+To promote any signed-up user to Admin via SQL:
+```sql
+update public.profiles
+set role = 'admin'
+where id = (
+  select id from auth.users where email = 'ADMIN_EMAIL_HERE'
+);
+```
+Or list their email in the server-only `ADMIN_EMAILS` environment variable before they sign up.
+
+### 2. Configure Environment Variables
+
+Copy [`backend/.env.example`](backend/.env.example) to `backend/.env` (never commit `.env`). Leave `SIMULATOR_ENABLED=false` locally if a deployed server shares the same database.
+
+**Backend variable names (`backend/.env`):**
+- `PORT` (default `4000`; Render injects automatically)
+- `FRONTEND_ORIGIN` (comma-separated allowed browser origins for split Vercel + Render mode; leave blank for single-service mode)
+- `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` (service role stays server-only)
+- `SIMULATOR_ENABLED` (`true` or `false`)
+- `ADMIN_EMAILS` (optional comma-separated emails auto-promoted on signup)
+- `GROQ_API_KEY`, `GEMINI_API_KEY`, `GROQ_MODEL`, `GEMINI_MODEL`, `COMMENTARY_DAILY_CAP`, `SUMMARY_DAILY_CAP`
+- `CRICKET_API_KEY`, `CRICKET_API_KEY_FALLBACK`, `CRICKET_CACHE_TTL_MS`, `CRICKET_DAILY_CAP` (`< 100`)
+- `REDIS_URL` (optional, for cross-instance WebSocket scaling)
+
+**Frontend variable names (`frontend/.env.example`, split Vercel deployment only):**
+- `VITE_API_BASE_URL` (Render backend HTTPS URL; omit for single-service same-origin mode)
+- `VITE_WS_URL` (Render `wss://.../ws` URL; omit for single-service mode)
+
+Never put secrets into any `VITE_` variable.
+
+### 3. Install, Build, Test, and Start
 
 ```bash
-# Single-service mode:
-node scripts/verify-live.mjs https://your-service.onrender.com
-
-# Split Vercel + Render mode:
-node scripts/verify-live.mjs https://krikbuzzlive-bntu.onrender.com --frontend=https://krikbuzzlivebc.vercel.app
-
-# 50-client live WebSocket load & reconnect benchmark:
-node scripts/ws-load-live.mjs https://krikbuzzlive-bntu.onrender.com --frontend=https://krikbuzzlivebc.vercel.app
+npm --prefix frontend install --include=dev
+npm --prefix frontend run build
+npm --prefix backend install --include=dev
+npm --prefix backend run build
+npm --prefix backend test
+npm --prefix backend start
 ```
 
-## Verification & measured results
+Open `http://localhost:4000` (check `http://localhost:4000/api/health` → `{"status":"ok"}`).
 
-| Check | Scope | Result |
+## Deployment
+
+### Option A: Single Service on Render (Frontend + API + WebSocket)
+
+1. Push repo to GitHub and create a Web Service (or use `render.yaml`).
+2. **Build Command:** `npm --prefix frontend install --include=dev && npm --prefix frontend run build && npm --prefix backend install --include=dev && npm --prefix backend run build`
+3. **Start Command:** `npm --prefix backend start`
+4. **Health Check Path:** `/api/health`
+5. Set backend env vars (`SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `SIMULATOR_ENABLED=true`, optional AI/Cricket/Admin/Redis vars; leave `FRONTEND_ORIGIN` empty).
+
+### Option B: Split Deployment (Vercel Frontend + Render Backend)
+
+1. Deploy backend on Render using the steps above and set `FRONTEND_ORIGIN` to your Vercel URL(s) (no wildcard `*`).
+2. Deploy frontend on Vercel: **Root Directory** `frontend` (`vercel.json` handles SPA refresh rewrites), **Framework Preset** `Vite`, **Build Command** `npm run build`, **Output Directory** `dist`.
+3. Set `VITE_API_BASE_URL` and `VITE_WS_URL` (`wss://...`) in Vercel and redeploy.
+
+## API Reference
+
+| Route | Auth | Purpose |
 |---|---|---|
-| Backend contract & unit suite | `npm --prefix backend test` (`18` suites) | **74/74 passing** (`1653.96ms`); covers all `REQUIREMENTS.md` routes, overs/cricket laws, prediction scoring, rate limits, CORS, WS ping/pong, Google PKCE OAuth, `<500ms` CricketData slow/10s-delay guard & 50-client dedup, daily cap, Redis Pub/Sub & script-hash innings summaries |
-| Live route verification | `scripts/verify-live.mjs` (`https://krikbuzzlivebc.vercel.app` + `https://krikbuzzlive-bntu.onrender.com`) | **12/12 passing** (SPA deep refresh `200`, health `200`, CORS `Origin` allow/`403` block, auth, `wss://` balls + `ping`/`pong`, predictions, chat `201`/`422`, Ask, fan `/simulate` `403`) |
-| Live 50-client WS load | `scripts/ws-load-live.mjs` (`50` concurrent `wss://` clients on live Render URL) | `50/50` connected in `1250ms`; steady-state `seq 5023..5025` delivered with **`0` missed**, **`0` duplicate**, **`0` out-of-order** balls; **server send spread (`51` sockets):** `serializeOnceMax 0.032ms`, `p50 1.419ms`, `p95 2.707ms`, `max 2.827ms`; **client arrival spread (`50` clients):** `min 6ms`, `p50 31ms`, `p95/max 34ms` |
-| Live 10-client WS reconnect | Disconnected `10` clients at `seq 5025`, reconnected with `?since=5025` through `5028` | **`0` missed**, **`0` duplicate**, **`0` out-of-order** balls; `maxReconnectDurationMs: 2395ms` |
-| Live auth, roles & validation | Live Render API negative/edge probes | Malformed JSON (`400`), bad signup (`400`), role tampering ignored (`fan`), duplicate email (`409`), bad login (`401`), unauth `/simulate` (`401`), fan `/simulate` (`403`), negative `since` (`400`), unknown match (`404`), bad bucket (`400`), empty/oversized chat & Ask (`400`), disallowed `Origin` (`403`) |
-| Git history secret audit | All commits scanned (`git rev-list --all`) | `0` `.env` files committed, `0` leaked secret keys/tokens found |
-| Browser & mobile responsiveness | Real headless Chrome across `18` routes (`360×800`, `768×1024`, `1366×768`) | `0` horizontal overflows (`overflowRoutes: []`); verified offline/error/empty/loading states, keyboard shortcuts, focus outlines & `prefers-reduced-motion` |
+| `GET /api/health` | Public | Returns `{"status":"ok"}` |
+| `POST /api/auth/signup` | Public | Creates fan (or `ADMIN_EMAILS`) account; ignores client role |
+| `POST /api/auth/login` | Public | Signs in and returns `{token, user}` with server role |
+| `POST /api/auth/google/start`, `/exchange` | Public | PKCE Google OAuth sign-in flow |
+| `GET /api/matches` | Public | Demo match summary, simulator status & cached CricketData fixtures |
+| `GET /api/matches/:id/balls?since=<seq>` | Public | Returns paginated deliveries with `seq > since` |
+| `GET /api/matches/:id/summary` | Public | Latest grounded innings summary |
+| `WS /ws?matchId=<id>&since=<seq>` | Origin check | Gap-free replay + live deliveries; omitted `since` joins at latest ball |
+| `POST /api/matches/:id/predictions` | Bearer | Submit next-over bucket (`0-5`, `6-10`, `11+`) |
+| `GET /api/matches/:id/leaderboard` | Optional Bearer | Sorted cumulative fan leaderboard (`+` user's recent picks if signed in) |
+| `GET`, `POST /api/matches/:id/chat` | Public / Bearer | Load chat history or post moderated message (`422` block / `429` burst limit) |
+| `POST /api/matches/:id/ask` | Optional Bearer | Grounded natural-language match Q&A (`{"answer":"..."}`) |
+| `POST /api/matches/:id/simulate` | Bearer + Admin | Start/stop demo simulator (`401` unauth/expired, `403` fan, `200` admin) |
 
-## API
+## Running Tests & Verification Scripts
 
-| Route | Purpose |
+```bash
+# Backend unit + contract suite (isolated in-memory & HTTP checks)
+npm --prefix backend test
+
+# Live deployment route & role smoke test (cleans up its temporary test user)
+node scripts/verify-live.mjs https://krikbuzzlive-bntu.onrender.com --frontend=https://krikbuzzlivebc.vercel.app
+
+# 50-client steady-state WS broadcast & 10-client reconnect test
+node scripts/ws-load-live.mjs https://krikbuzzlive-bntu.onrender.com --frontend=https://krikbuzzlivebc.vercel.app
+
+# 50-client simultaneous no-since vs since=0 benchmark
+node scripts/ws-since-modes-live.mjs https://krikbuzzlive-bntu.onrender.com --frontend=https://krikbuzzlivebc.vercel.app --warm-too
+```
+
+## Measured Verification Results (2026-12-26)
+
+| Check | Result |
 |---|---|
-| `GET /api/health` | Health check (`{"status":"ok"}`) |
-| `POST /api/auth/signup`, `/api/auth/login` | Accounts & server-verified roles |
-| `POST /api/auth/google/start`, `/api/auth/google/exchange` | Google OAuth PKCE sign-in |
-| `GET /api/matches` | Matches & external feed metadata |
-| `GET /api/matches/:id/balls?since=<seq>` | Balls after `seq` |
-| `GET /api/matches/:id/summary` | Latest grounded innings summary |
-| `WS /ws?matchId=<id>&since=<seq>` | Live feed with ping/pong keepalive |
-| `POST /api/matches/:id/predictions` | Predict next over |
-| `GET /api/matches/:id/leaderboard` | Rankings |
-| `GET`, `POST /api/matches/:id/chat` | Fan chat & AI moderation |
-| `POST /api/matches/:id/ask` | Ask the match |
-| `POST /api/matches/:id/simulate` | Admin simulation toggle |
+| Backend unit & contract suite (`npm --prefix backend test`) | **78/78 passing** across `18` suites (`5904ms`) |
+| Fresh-clone end-to-end test (`git clone` → `install` → `build` → `test` → `start`) | **Pass** — `78/78` tests passing, `GET /api/health` returned `200 {"status":"ok"}` |
+| Security & dependency audits | `0` vulnerabilities in `npm audit` (frontend & backend); `0` secrets in tracked files, git history, or `frontend/dist`; `frontend/src` XSS & role-tamper verified |
+| Live route verification (`scripts/verify-live.mjs`) | **12/12 passing** against live Vercel (`https://krikbuzzlivebc.vercel.app`) & Render (`https://krikbuzzlive-bntu.onrender.com`) |
+| Live simulator cadence (41 post-fix Supabase deliveries on Render) | `min = 2512ms`, **`p50 = 2550ms`**, **`p95 = 2577ms`**, `max = 3157ms` (`1` single spike >3s); monotonic `seq`, `0` gaps |
+| Live 50-client WS load (`scripts/ws-load-live.mjs`) | Connected `50/50` in `1314ms`; **0 missed, 0 duplicate, 0 out-of-order** balls; server send spread **p50 `0.694ms`**, **p95 `5.095ms`**, **max `5.135ms`**; client spread **p50 `16ms`**, **p95/max `34ms`** |
+| Live 10-client WS mid-stream reconnect | Replayed `seq 24592..24595`: **0 missed, 0 duplicate, 0 out-of-order**, `maxReconnectDurationMs = 2318ms` |
+| Live 50-client `no-since` & `since=0` (`scripts/ws-since-modes-live.mjs`, `20` rolling cycles) | **No `since` (cold/warm):** `1`–`2` initial balls, after-open catch-up **p50 `329ms`/`168ms`**, **max `518ms`/`330ms`**, live spread max `919ms`/`538ms`. **`since=0` (cold/warm):** replayed all retained DB deliveries (`0` missing), after-open catch-up **p50 `2866ms`/`2884ms`**, **max `4487ms`/`4849ms`**, post-catchup spread max `70ms`/`182ms` |
+| Live browser QA (headless Chrome across `360px`, `768px`, `1366px`) | Auth validation, Fan/Admin UI separation, server role check across `F5` reload & `sessionStorage` tamper, animations (`4`, `6`, `W`, `Wd`, `Nb`), commentary, offline/online recovery, live prediction settlement + leaderboard update, chat escaping + moderation, Ask AI, and `0` horizontal overflows / console errors |
 
-## AI tools & data sources used
+## Known Limits & Honest Trade-Offs
 
-Figma Make (UI design), Antigravity (development), ChatGPT and Claude (prompts, design changes and review). Live international/domestic match summaries provided by [CricketData.org](https://cricketdata.org) (aggregate scores and innings breakdowns only; ball-by-ball (`match_bbb`) is unavailable on this API plan so no balls, AI commentary, or animations are fabricated for external matches).
+- **Rolling demo history:** To keep Supabase row counts bounded and `since=0` catch-up fast on 50+ clients, the simulator retains the latest `20` completed cycles (`~520` balls) of `demo` deliveries. Settled predictions and cumulative leaderboard points in `public.predictions` are never pruned.
+- **Render free tier sleep & wake-up:** Free-tier Render web services spin down after ~15 minutes of inactivity; the first request after sleep incurs cold-boot startup latency before live simulation resumes cleanly from Postgres `seq`. (Because our Render instance was actively handling QA traffic, multi-minute idle sleep wasn't forced during the final pass.)
+- **Rate limiter scope:** Chat (`5 req / 10s`) and Ask (`6 req / 10s`) rate limiters run in memory on a single server instance; multi-instance horizontal scaling requires Redis (`REDIS_URL`).
+- **External API quotas:** CricketData.org free tier provides aggregate match scores/status only (no ball-by-ball `match_bbb`), capped below `100` calls/day. Live AI commentary (`COMMENTARY_DAILY_CAP`) and summaries (`SUMMARY_DAILY_CAP`) degrade gracefully to grounded templates when Groq/Gemini quotas or network limits are hit. In addition, if `backend/supabase/schema.sql` sections 9–10 (`innings_summaries`, `simulator_locks`) haven't been run in Supabase SQL Editor on an older DB, those features safely fall back in memory until the full script is applied.
+
+## AI Tools Used
+
+Figma Make (initial UI scaffold), Antigravity (full-stack architecture, implementation, QA, and verification), ChatGPT and Claude (design review and prompting).
+
+## License
+
+[MIT](LICENSE)

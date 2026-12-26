@@ -370,4 +370,5 @@ run()
         console.warn('Warning: failed to clean up temp Supabase user:', cleanupErr)
       }
     }
+    process.exit(process.exitCode ?? 0)
   })
