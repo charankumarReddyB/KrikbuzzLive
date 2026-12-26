@@ -2,9 +2,24 @@
 
 A real-time cricket match centre with live ball-by-ball scores, next-over predictions, moderated fan chat, AI delivery commentary, innings summaries, and grounded match Q&A. Built for India AI Open, Round 2 (Full Stack Developer, Build).
 
-**Live App (Vercel):** https://krikbuzzlivebc.vercel.app  
+**Live App (Vercel):** https://krikbuzzlivebc.vercel.app (`/api/health` rewritten to Render)  
 **Live API & WebSocket (Render):** https://krikbuzzlive-bntu.onrender.com (`/api/health`)  
-**Repository:** https://github.com/charankumarReddyB/KrikbuzzLive
+**Repository:** https://github.com/charankumarReddyB/KrikbuzzLive  
+**Architecture Doc:** [`ARCHITECTURE.md`](ARCHITECTURE.md)
+
+## Feature Status
+
+| Area | Status | Notes |
+|---|---|---|
+| Signup, login & server roles (M1) | Working | Email/password + Google OAuth PKCE; roles in Supabase `public.profiles` (RLS locked); proxy-aware login/signup rate limits |
+| Looping demo match & scoreboard (M2) | Working | Emits every `2.0s` into `public.balls` with persistent `seq`; exact legal-ball overs, extras (`wide`/`noball`/`bye`/`legbye`), CRR/RRR |
+| Gap-free WebSocket & reconnect (M3) | Working | Monotonic `seq`, singleflight `?since=0` replay, `?since=<lastSeq>` catch-up buffering, `ping`/`pong` keepalive; ~38–126ms 50-client spread on live Render |
+| Predictions & live leaderboard (M4) | Working | Server locks over before ball 1 (including in-flight insert check), 1 pick per fan/cycle/over, idempotent non-blocking scorer + `"leaderboard"` push |
+| Fan chat, limits & moderation (M5) | Working | Atomic `5 req / 10s` per user (`429`), multilingual AI moderation (`422` block across English, Tamil, Hindi, Tanglish) + inline word-filter fallback |
+| AI commentary, Ask & summary (M6 / G2) | Working | Delivery commentary cached per delivery; Ask returns `{questionType, player}` only while code computes numbers; 3-highlight summary at cycle end; daily caps & template fallbacks |
+| Mobile UI, animations & a11y (M7) | Working | Responsive 360px/768px/1366px views, SVG batter/ball animations, loading/empty/error/offline/reconnecting states, ARIA & keyboard navigation |
+| Redis multi-instance scaling (G1) | Optional | Redis Pub/Sub & lock modules implemented and verified in two-instance tests; Render deployment runs single-instance unless `REDIS_URL` is set |
+| Real cricket fixtures (CricketData) | Partial (API tier) | Free tier provides aggregate fixture scores & status only (`"Real data, updated at ..."` + quota/stale warnings), no ball-by-ball; demo simulator powers live delivery feed |
 
 ## Implemented Features
 
@@ -18,6 +33,8 @@ A real-time cricket match centre with live ball-by-ball scores, next-over predic
 - **Admin Console (`#/admin`):** Visible `ADMIN` / `FAN` badges and role-gated navigation (`Admin` link shown only to verified admins; fans see `Admin access required` if visiting `#/admin`). Admins see live simulator state, current cycle, latest `seq`, and Start/Stop controls backed by `POST /api/matches/demo/simulate`.
 
 ## Architecture
+
+See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the full system diagram, complete `schema.sql` data model (tables, constraints, RLS rules, RPCs), ball-to-screen trace, security/grounding details, trade-offs, and 100k-fan scaling analysis.
 
 ```text
 Browser (React 19 + Vite SPA on Vercel)
@@ -133,8 +150,8 @@ Open `http://localhost:4000` (check `http://localhost:4000/api/health` → `{"st
 ### Option B: Split Deployment (Vercel Frontend + Render Backend)
 
 1. Deploy backend on Render using the steps above and set `FRONTEND_ORIGIN` to your Vercel URL(s) (no wildcard `*`).
-2. Deploy frontend on Vercel: **Root Directory** `frontend` (`vercel.json` handles SPA refresh rewrites), **Framework Preset** `Vite`, **Build Command** `npm run build`, **Output Directory** `dist`.
-3. Set `VITE_API_BASE_URL` and `VITE_WS_URL` (`wss://...`) in Vercel and redeploy.
+2. Deploy frontend on Vercel: **Root Directory** `frontend` (`frontend/vercel.json` rewrites `/api/:path*` to Render so `/api/health` and REST calls work via the Vercel origin too, while falling back client routes to `/index.html`), **Framework Preset** `Vite`, **Build Command** `npm run build`, **Output Directory** `dist`.
+3. Set `VITE_API_BASE_URL` and `VITE_WS_URL` (`wss://krikbuzzlive-bntu.onrender.com/ws` — WebSockets stay directly on the Render URL) in Vercel and redeploy.
 
 ## API Reference
 
@@ -193,9 +210,18 @@ node scripts/ws-since-modes-live.mjs https://krikbuzzlive-bntu.onrender.com --fr
 - **Rolling demo history & `since=0` trade-off:** The demo simulator retains a rolling window (`DEMO_RETENTION_CYCLES=4`, `~78–104` balls) plus any cycle with unsettled predictions (settled points in `public.predictions`, cached commentary, and current-cycle Ask stats remain intact). Because `?since=0` strictly delivers history before live balls, initial joins without backlog omit `since` (`p50 175–666ms` after open).
 - **Render free-tier sleep & external API quotas:** Render free tier sleeps after ~15 minutes of inactivity (causing cold-start latency on first wake-up); CricketData.org free tier provides aggregate match scores capped below `100` calls/day; Groq/Gemini AI features fall back to grounded templates if quotas are exhausted.
 
-## AI Tools Used
+## AI Usage Log
 
-Figma Make (initial UI scaffold), Antigravity (full-stack architecture, implementation, QA, and verification), ChatGPT and Claude (design review and prompting).
+| Tool | What it was used for |
+|---|---|
+| **Figma Make** | Initial dark-theme match centre visual design, layout grid, cards, and UI component scaffold |
+| **Antigravity** | Backend TypeScript implementation (Express, `ws`, Supabase stores, simulator, prediction scorer, moderation, Ask, commentary, summaries), frontend data/WebSocket hooks, SVG pitch animations, and test/load scripts |
+| **ChatGPT & Claude** | Design review, edge-case adversarial checklists, and prompt hardening for grounded AI commentary/moderation/Q&A |
+
+**What I checked, tested, and changed myself:**
+- Created and configured the Supabase project, ran `backend/supabase/schema.sql`, verified RLS lockout and admin promotion in SQL, and set up Google Cloud OAuth credentials & redirect URIs.
+- Provisioned and configured Render + Vercel deployments, managed all API keys (`SUPABASE_*`, `GROQ_API_KEY`, `GEMINI_API_KEY`, `CRICKET_API_KEY`) strictly in environment settings without committing `.env`, and set up demo judge accounts (`ADMIN_EMAILS`).
+- Tested the live deployed app across mobile and desktop, caught and requested fixes for real cricket API delays, Google OAuth PKCE errors, admin/fan UI badge mismatches, Render proxy IP rate-limiting, ball animation details, and test timing stability, and reviewed all verified test results before submission.
 
 ## License
 
