@@ -108,7 +108,9 @@ These are demo accounts for judging only. Roles are stored in Postgres `public.p
 | Role | Email | Password |
 |---|---|---|
 | Fan | FAN_EMAIL_HERE | FAN_PASSWORD_HERE |
-| Admin | ADMIN_EMAIL_HERE | ADMIN_PASSWORD_HERE |
+| Admin | judge.admin@krikbuzzlive.com | KrikbuzzAdmin#2026 |
+
+- **Admin account display name:** `Judge Admin`
 
 ### What each role can do and how to test it
 
