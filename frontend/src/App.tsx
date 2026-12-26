@@ -1,7 +1,7 @@
 import LivePanel from './LivePanel'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { teams, type Team } from './demo'
-import { api, type AuthResponse, type BallEvent, type ExternalFeedMeta, type InningsSummaryItem, type MatchSummary, type ScoreboardSnapshot, type StoredIdentity, type UserRole } from './services'
+import { ApiError, api, type AuthResponse, type BallEvent, type ExternalFeedMeta, type InningsSummaryItem, type MatchSummary, type ScoreboardSnapshot, type StoredIdentity, type UserRole } from './services'
 import { deriveMatchFeedBadge, useLiveMatch, type UiFeedBadge, type WsStatus } from './useLiveMatch'
 import { usePredictions } from './usePredictions'
 import { useFanChat } from './useFanChat'
@@ -409,16 +409,19 @@ export default function App() {
     const controller = new AbortController()
     let cancelled = false
     api
-      .verifyRole(session.token, controller.signal)
-      .then((status) => {
+      .me(session.token, controller.signal)
+      .then(({ user }) => {
         if (cancelled || controller.signal.aborted) return
-        if (status === 'invalid') {
-          updateSession(null, null)
-          return
-        }
-        setVerifiedRole(status)
+        setVerifiedRole(user.role)
+        setSession((prev) =>
+          prev ? { token: prev.token, identity: { id: user.id, email: user.email, name: user.name } } : prev,
+        )
       })
-      .catch(() => {
+      .catch((err) => {
+        if (cancelled || controller.signal.aborted) return
+        if (err instanceof ApiError && err.status === 401) {
+          updateSession(null, null)
+        }
         /* Fail closed: never grant admin if server verification fails. */
       })
     return () => {

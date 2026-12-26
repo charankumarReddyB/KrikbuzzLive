@@ -41,6 +41,7 @@ export function createMatchSimulator({
   let leader = !producerLock
   let running = false
   let timer: ReturnType<typeof setTimeout> | null = null
+  let nextTickAt = 0
   let inFlightOver: { cycle: number; over: number } | null = null
   let pendingRelease: Promise<void> | null = null
 
@@ -126,13 +127,22 @@ export function createMatchSimulator({
     return event
   }
 
-  function scheduleNext(delayMs: number): void {
+  function scheduleNext(): void {
     if (!running || timer) return
+    const now = Date.now()
+    if (nextTickAt === 0) {
+      nextTickAt = now + intervalMs
+    }
+    const delayMs = Math.max(5, nextTickAt - now)
     timer = setTimeout(() => {
       timer = null
       if (!running || stepping) return
       stepping = true
-      const startedAt = Date.now()
+      nextTickAt += intervalMs
+      if (nextTickAt < Date.now() - intervalMs) {
+        // After a long stall, catch up smoothly without queuing an unbounded burst.
+        nextTickAt = Date.now()
+      }
       tryStep()
         .catch((error) => {
           console.error('Simulator step failed:', error)
@@ -140,8 +150,7 @@ export function createMatchSimulator({
         .finally(() => {
           stepping = false
           if (running) {
-            const elapsed = Date.now() - startedAt
-            scheduleNext(Math.max(100, intervalMs - elapsed))
+            scheduleNext()
           }
         })
     }, delayMs)
@@ -151,11 +160,13 @@ export function createMatchSimulator({
   function start(): void {
     if (running) return
     running = true
-    scheduleNext(intervalMs)
+    nextTickAt = 0
+    scheduleNext()
   }
 
   function stop(): void {
     running = false
+    nextTickAt = 0
     if (timer) {
       clearTimeout(timer)
       timer = null

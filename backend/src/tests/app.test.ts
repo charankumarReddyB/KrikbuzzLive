@@ -695,12 +695,12 @@ describe('Admin role end-to-end: ADMIN_EMAILS, Supabase server-only role checks,
     }
   })
 
-  it('supports non-mutating server role verification for both roles without altering demo simulator state and renders role-separated frontend bundle', async () => {
+  it('GET /api/auth/me returns server-verified fan/admin roles, rejects missing/expired tokens, changes no simulator state, and renders role-separated frontend bundle', async () => {
     const ballStore = createInMemoryBallStore()
     const fakeAuth = createFakeAuthService()
     const fanToken = fakeAuth.seedUser('fan@example.com', 'password123', 'Fan User', 'fan').token
     const adminToken = fakeAuth.seedUser('admin@example.com', 'password123', 'Admin User', 'admin').token
-    const sim = createMatchSimulator({ ballStore, intervalMs: 2500 })
+    const sim = createMatchSimulator({ ballStore, intervalMs: 2000 })
     const app = createApp({
       authService: fakeAuth.service,
       ballStore,
@@ -708,25 +708,92 @@ describe('Admin role end-to-end: ADMIN_EMAILS, Supabase server-only role checks,
       simulatorEnabled: true,
     })
 
-    // Demo simulator starts stopped; non-mutating role check against 'eng-sa' must keep it stopped.
-    const noTok = await request(app).post('/api/matches/eng-sa/simulate').send({})
+    const noTok = await request(app).get('/api/auth/me')
     assert.equal(noTok.status, 401)
 
-    const fanProbe = await request(app)
-      .post('/api/matches/eng-sa/simulate')
-      .set('Authorization', `Bearer ${fanToken}`)
-      .send({})
-    assert.equal(fanProbe.status, 403)
+    const expTok = await request(app).get('/api/auth/me').set('Authorization', 'Bearer expired-or-unknown-jwt')
+    assert.equal(expTok.status, 401)
 
-    const adminProbe = await request(app)
-      .post('/api/matches/eng-sa/simulate')
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({})
-    assert.equal(adminProbe.status, 200)
-    assert.equal(adminProbe.body.status, 'placeholder')
+    const fanMe = await request(app).get('/api/auth/me').set('Authorization', `Bearer ${fanToken}`)
+    assert.equal(fanMe.status, 200)
+    assert.equal(fanMe.body.user.role, 'fan')
+    assert.equal(fanMe.body.user.email, 'fan@example.com')
+
+    const adminMe = await request(app).get('/api/auth/me').set('Authorization', `Bearer ${adminToken}`)
+    assert.equal(adminMe.status, 200)
+    assert.equal(adminMe.body.user.role, 'admin')
+    assert.equal(adminMe.body.user.email, 'admin@example.com')
+
+    // Demo simulator state must remain completely untouched by GET /api/auth/me (stopped -> stopped, started -> started)
     assert.equal(sim.isRunning(), false)
+    sim.start()
+    const adminMeWhileRunning = await request(app).get('/api/auth/me').set('Authorization', `Bearer ${adminToken}`)
+    assert.equal(adminMeWhileRunning.status, 200)
+    assert.equal(sim.isRunning(), true)
+    sim.stop()
 
-    // Verify built frontend contains separate Fan/Admin UI markers and does not persist role in sessionStorage
+    // Also verify createSupabaseAuthService /auth/me expired JWT rejection & profiles table lookup end-to-end
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const parsed = new URL(urlStr)
+      if (parsed.pathname === '/auth/v1/user') {
+        const hdr =
+          init?.headers instanceof Headers
+            ? init.headers.get('authorization')
+            : (init?.headers as Record<string, string> | undefined)?.Authorization ??
+              (init?.headers as Record<string, string> | undefined)?.authorization
+        const tok = String(hdr ?? '').replace(/^Bearer\s+/i, '')
+        if (tok === 'expired-jwt') {
+          return new Response(JSON.stringify({ message: 'invalid JWT: token is expired' }), {
+            status: 401,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        }
+        return new Response(
+          JSON.stringify({
+            id: tok === 'adm-tok' ? 'adm-1' : 'fan-1',
+            email: tok === 'adm-tok' ? 'adm@example.com' : 'fan@example.com',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      if (parsed.pathname === '/rest/v1/profiles') {
+        const isAdm = (parsed.searchParams.get('id') ?? '') === 'eq.adm-1'
+        return new Response(
+          JSON.stringify({
+            id: isAdm ? 'adm-1' : 'fan-1',
+            name: isAdm ? 'Admin Name' : 'Fan Name',
+            role: isAdm ? 'admin' : 'fan',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      return originalFetch(input, init)
+    }) as typeof fetch
+
+    try {
+      const sbAuth = createSupabaseAuthService({
+        supabaseUrl: 'https://example.supabase.co',
+        supabaseAnonKey: 'anon-key',
+        supabaseServiceRoleKey: 'service-role-secret-test',
+      })
+      const sbApp = createApp({ authService: sbAuth, ballStore, simulator: sim })
+
+      const sbExp = await request(sbApp).get('/api/auth/me').set('Authorization', 'Bearer expired-jwt')
+      assert.equal(sbExp.status, 401)
+      const sbFan = await request(sbApp).get('/api/auth/me').set('Authorization', 'Bearer fan-tok')
+      assert.equal(sbFan.status, 200)
+      assert.equal(sbFan.body.user.role, 'fan')
+      const sbAdm = await request(sbApp).get('/api/auth/me').set('Authorization', 'Bearer adm-tok')
+      assert.equal(sbAdm.status, 200)
+      assert.equal(sbAdm.body.user.role, 'admin')
+      assert.equal(sim.isRunning(), false)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+
+    // Verify built frontend contains /api/auth/me, role markers, and does not use /simulate for role checks
     const assetsDir = path.resolve(process.cwd(), '../frontend/dist/assets')
     if (fs.existsSync(assetsDir)) {
       const jsFiles = fs.readdirSync(assetsDir).filter((f) => f.endsWith('.js'))
@@ -734,7 +801,39 @@ describe('Admin role end-to-end: ADMIN_EMAILS, Supabase server-only role checks,
       assert.match(bundle, /Admin access required/)
       assert.match(bundle, /Open Admin console/)
       assert.match(bundle, /Account Role:/)
-      assert.match(bundle, /eng-sa/)
+      assert.match(bundle, /\/api\/auth\/me/)
     }
+  })
+
+  it('adaptive simulator timer catches up late ticks without accumulating drift', async () => {
+    const baseStore = createInMemoryBallStore()
+    let callNum = 0
+    const timestamps: number[] = []
+    const slowOnceStore: typeof baseStore = {
+      ...baseStore,
+      async insertBall(input) {
+        callNum += 1
+        if (callNum === 1) {
+          // Simulate a slow tick (65ms vs 80ms interval) -> next tick must catch up rather than shifting +65ms
+          await new Promise((r) => setTimeout(r, 65))
+        }
+        const stored = await baseStore.insertBall(input)
+        timestamps.push(Date.now())
+        return stored
+      },
+    }
+
+    const sim = createMatchSimulator({ ballStore: slowOnceStore, intervalMs: 80 })
+    await sim.init()
+    sim.start()
+    const deadline = Date.now() + 1500
+    while (timestamps.length < 4 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 15))
+    }
+    sim.stop()
+
+    assert.ok(timestamps.length >= 4)
+    const gapAfterSlowTick = timestamps[1] - timestamps[0]
+    assert.ok(gapAfterSlowTick < 110, `Expected catch-up tick under 110ms, got ${gapAfterSlowTick}ms`)
   })
 })

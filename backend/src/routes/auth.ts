@@ -1,4 +1,5 @@
 import { Router, type NextFunction, type Request, type Response } from 'express'
+import { createRequireAuth } from '../middleware/auth.js'
 import { validateRequestOrigin } from '../origins.js'
 import type { AuthService } from '../types.js'
 
@@ -10,6 +11,11 @@ function readString(value: unknown): string {
 
 export function createAuthRouter(authService: AuthService, allowedOrigins: readonly string[] = []): Router {
   const router = Router()
+  const requireAuth = createRequireAuth(authService)
+
+  router.get('/me', requireAuth, (req: Request, res: Response): void => {
+    res.status(200).json({ user: req.user })
+  })
 
   router.post('/signup', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {

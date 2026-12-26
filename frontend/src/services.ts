@@ -273,6 +273,7 @@ export const api = {
   health: (signal?: AbortSignal) => request<HealthResponse>('/api/health', undefined, undefined, signal),
   signup: (name: string, email: string, password: string) => request<AuthResponse>('/api/auth/signup', { name, email, password }),
   login: (email: string, password: string) => request<AuthResponse>('/api/auth/login', { email, password }),
+  me: (token: string, signal?: AbortSignal) => request<{ user: AuthUser }>('/api/auth/me', undefined, token, signal),
   googleStart: (redirectTo: string) => request<GoogleStartResponse>('/api/auth/google/start', { redirectTo }),
   googleExchange: (code: string, pkceToken: string, flowId?: string) =>
     request<AuthResponse>('/api/auth/google/exchange', { code, pkceToken, ...(flowId ? { flowId } : {}) }),
@@ -290,18 +291,6 @@ export const api = {
   simulate: (id: string, action: 'start' | 'stop', token: string) => {
     if (!token) throw new Error('An authenticated session is required.')
     return request<SimulateResponse>(`${match(id)}/simulate`, { action }, token)
-  },
-  verifyRole: async (token: string, signal?: AbortSignal): Promise<'admin' | 'fan' | 'invalid'> => {
-    const response = await fetch(`${base}${match('eng-sa')}/simulate`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      body: JSON.stringify({}),
-      signal,
-    })
-    if (response.status === 200) return 'admin'
-    if (response.status === 403) return 'fan'
-    if (response.status === 401) return 'invalid'
-    throw new ApiError(response.status, `Role check failed (${response.status}).`)
   },
   connect: (matchId: string, since = 0) => new WebSocket(buildWebSocketUrl(matchId, since)),
 }
