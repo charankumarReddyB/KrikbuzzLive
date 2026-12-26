@@ -10,7 +10,22 @@ function readString(value: unknown): string {
   return typeof value === 'string' ? value : ''
 }
 
+function readHeaderIp(value: string | string[] | undefined): string {
+  const raw = Array.isArray(value) ? value[0] : value
+  if (typeof raw !== 'string') return ''
+  const first = raw.split(',')[0]?.trim() ?? ''
+  if (!first || first.length > 64 || /[\s|]/.test(first)) return ''
+  return first.startsWith('::ffff:') ? first.slice(7) : first
+}
+
 export function extractClientIp(req: Request): string {
+  // Behind Render's Cloudflare + internal proxy chain, CF-Connecting-IP / True-Client-IP
+  // carry the true visitor IP, whereas a single proxy hop in req.ip may reflect an edge proxy.
+  const cfIp = readHeaderIp(req.headers['cf-connecting-ip'])
+  if (cfIp) return cfIp
+  const trueClientIp = readHeaderIp(req.headers['true-client-ip'])
+  if (trueClientIp) return trueClientIp
+
   const raw = req.ip || req.socket?.remoteAddress || 'unknown'
   const normalized = raw.trim()
   if (normalized.startsWith('::ffff:')) {

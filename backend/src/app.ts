@@ -74,7 +74,7 @@ export function createApp({
   const app = express()
 
   app.disable('x-powered-by')
-  app.set('trust proxy', 1)
+  app.set('trust proxy', ['loopback', 'linklocal', 'uniquelocal'])
   app.use((req: Request, res: Response, next: NextFunction): void => {
     const verdict = validateRequestOrigin(req.headers.origin, allowedOrigins, req)
     if (verdict.hasOrigin) {

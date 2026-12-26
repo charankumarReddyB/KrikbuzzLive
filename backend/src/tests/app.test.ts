@@ -1031,12 +1031,35 @@ describe('Auth brute-force rate limiting, proxy IP extraction, and bounded memor
         .send({ email: 'other@example.com', password: secretPass })
       assert.equal(otherUserSameIp.status, 200)
 
-      // Different client IP behind Render proxy is unaffected (not sharing proxy IP 127.0.0.1).
-      const diffIp = await request(app)
+      // Different client IP behind Render proxy is unaffected (even across private ingress proxy hops or CF-Connecting-IP).
+      const multiHopProxy = await request(app)
         .post('/api/auth/login')
-        .set('X-Forwarded-For', '203.0.113.99')
+        .set('X-Forwarded-For', '9.9.9.9, 203.0.113.99, 10.200.1.8')
         .send({ email: 'target@example.com', password: secretPass })
-      assert.equal(diffIp.status, 200)
+      assert.equal(multiHopProxy.status, 200)
+
+      const cfProxy = await request(app)
+        .post('/api/auth/login')
+        .set('CF-Connecting-IP', '198.51.100.77')
+        .set('X-Forwarded-For', '198.51.100.77, 172.70.1.2')
+        .send({ email: 'target@example.com', password: secretPass })
+      assert.equal(cfProxy.status, 200)
+
+      // Rotating proxy hops in X-Forwarded-For with same CF-Connecting-IP still share the real client IP bucket.
+      for (let i = 0; i < 10; i += 1) {
+        const failRes = await request(app)
+          .post('/api/auth/login')
+          .set('CF-Connecting-IP', '198.51.100.77')
+          .set('X-Forwarded-For', `198.51.100.77, 172.70.1.${10 + i}`)
+          .send({ email: 'target@example.com', password: wrongPass })
+        assert.equal(failRes.status, 401)
+      }
+      const blockedAcrossRotatingProxies = await request(app)
+        .post('/api/auth/login')
+        .set('CF-Connecting-IP', '198.51.100.77')
+        .set('X-Forwarded-For', '198.51.100.77, 172.70.9.99')
+        .send({ email: 'target@example.com', password: secretPass })
+      assert.equal(blockedAcrossRotatingProxies.status, 429)
 
       // Burning through the remaining per-IP quota across distinct emails hits per-IP 20/min cap.
       for (let i = 0; i < 8; i += 1) {
